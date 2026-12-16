@@ -1,3 +1,4 @@
+# Modified by Stardive (2026) to retry signed builds when a profile disappears. See vendor/VENDORED.md.
 .PHONY: build ipa clean help
 
 PROJECT       = iCTRL.xcodeproj
@@ -12,6 +13,7 @@ ifeq ($(UNSIGNED),1)
 # Own derived data, so a signed build's products (and their signatures) are
 # never picked up by an unsigned one, or the other way round.
 DERIVED_DATA  = build/unsigned
+XCODEBUILD    = xcodebuild
 SIGNING_DEPS  =
 # Bundle ids come from the committed defaults, not from a local override.
 BUNDLE_PREFIX = $(shell sed -nE 's/^ICTRL_BUNDLE_PREFIX[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' Config/Signing.xcconfig)
@@ -19,6 +21,7 @@ SIGNING_FLAGS = CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENT
                 DEVELOPMENT_TEAM= ICTRL_BUNDLE_PREFIX=$(BUNDLE_PREFIX)
 else
 DERIVED_DATA  = build
+XCODEBUILD    = ./Scripts/xcodebuild-signed.sh
 SIGNING_DEPS  = Config/Local.xcconfig
 SIGNING_FLAGS = -allowProvisioningUpdates
 endif
@@ -56,7 +59,7 @@ build:
 	@# the binary ships the PREVIOUS stamp — exactly the "is my change deployed?"
 	@# ambiguity this is meant to remove.
 	@./Scripts/stamp-build.sh
-	xcodebuild build-for-testing \
+	$(XCODEBUILD) build-for-testing \
 		-project $(PROJECT) \
 		-derivedDataPath $(DERIVED_DATA) \
 		-scheme $(SCHEME) \
