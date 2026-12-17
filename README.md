@@ -48,32 +48,41 @@ Then:
    cd stardive
    ```
 
-2. **Install and start the runner,** the on-phone service that performs the touches. Use your phone's identifier from `xcrun devicectl list devices` as `<id>`, and a bundle prefix of your own in place of `com.yourname`. The build finds your signing team in the keychain and downloads about 215 MB the first time.
+2. **Install and start the runner,** the on-phone service that performs the touches. Find your connected iPhone's **UDID**. The default `Identifier` column shows a CoreDevice UUID that `iproxy` can't use.
 
    ```sh
+   xcrun devicectl list devices --filter "connectionProperties.transportType == 'wired'" \
+     --hide-default-columns --columns Name UDID
+   ```
+
+   Replace `<udid>` with your iPhone's UDID and `com.yourname` with your own bundle prefix. Keep using this terminal through step 4. The build finds your signing team in the keychain and downloads about 215 MB the first time.
+
+   ```sh
+   export STARDIVE_DEVICE='<udid>'
    cd vendor/iCTRL
    ICTRL_BUNDLE_PREFIX=com.yourname.stardive make ipa
-   xcrun devicectl device install app --device <id> iCTRLUITests-Runner.ipa
-   xcrun devicectl device process launch --device <id> com.yourname.stardive.ictrl.uitests.xctrunner
+   xcrun devicectl device install app --device "$STARDIVE_DEVICE" iCTRLUITests-Runner.ipa
+   xcrun devicectl device process launch --device "$STARDIVE_DEVICE" com.yourname.stardive.ictrl.uitests.xctrunner
    cd ../..
    ```
 
    On the phone, allow its notifications, and Local Network if asked. If iOS says the developer is untrusted, trust it under Settings → General → VPN & Device Management and launch again.
 
-3. **Connect your Mac to the runner.** Forward the two ports, then pair: long-press the "Authorization Request" notification on the phone and choose Allow.
+3. **Connect your Mac to the runner.** Forward the runner port (8200) and the app port (8201) over USB, then pair. Long-press the "Authorization Request" notification on the phone and choose Allow if the fingerprint matches the one in your terminal.
 
    ```sh
-   iproxy 8200:8200 -u <id> &
-   iproxy 8201:8201 -u <id> &
+   iproxy -s 127.0.0.1 -u "$STARDIVE_DEVICE" 8200:8200 8201:8201 &
    python3 vendor/iCTRL/Scripts/ictrl_rpc.py --host 127.0.0.1:8200 pair --name my-mac
    ```
+
+   If pairing reports `Connection reset by peer`, check that the runner is running and that `STARDIVE_DEVICE` holds the UDID from step 2. Stop any old `iproxy` jobs on these ports before restarting the forward. Even before pairing, `curl --max-time 5 http://127.0.0.1:8200/whoami` should return a `device_id`.
 
 4. **Sign and install the app, then give it your keys.** In `Config/Local.xcconfig`, set `STARDIVE_BUNDLE_PREFIX` to your prefix and `DEVELOPMENT_TEAM` to the team the runner build found.
 
    ```sh
    cp Config/Local.xcconfig.example Config/Local.xcconfig
    grep DEVELOPMENT_TEAM vendor/iCTRL/Config/Local.xcconfig    # your team
-   STARDIVE_DEVICE=<id> tools/run_on_phone.sh
+   tools/run_on_phone.sh
    OPENROUTER_API_KEY=... SONIOX_API_KEY=... tools/push_keys.sh
    ```
 
