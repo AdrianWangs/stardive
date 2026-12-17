@@ -4,7 +4,7 @@
 |---|---|---|---|
 | `iCTRL/` | https://github.com/OpenMinis/iCTRL | `bd053710b614963fe9dfd50862b596ec791bc7f6` (2026-11-12) | Apache-2.0 |
 
-`iCTRL/` is a copy at that commit with one addition, described below. It provides the
+`iCTRL/` is a copy at that commit with the changes described below. It provides the
 on-phone runner (taps, typing, swipes, screenshots, element list) that Stardive drives.
 iCTRL is the work of the OpenMinis authors; its licence is in `iCTRL/LICENSE` and its own
 third-party notes are in `iCTRL/NOTICE.md`. Both are kept unchanged.
@@ -18,7 +18,7 @@ git -C /tmp/iCTRL checkout bd053710b614963fe9dfd50862b596ec791bc7f6
 diff -ru -x .git /tmp/iCTRL vendor/iCTRL
 ```
 
-## Our change: `tap_points`
+## `tap_points`
 
 A new RPC method, `tap_points {points: [[x, y], …], gap?}`, taps one or more points in order as
 a single synthesized touch record and does nothing else.
@@ -44,6 +44,20 @@ Touched files (the new code is marked "Stardive addition"):
 - `iCTRLUITests/iCTRLUITests.swift`: the method runs on the main thread, like every touch.
 - `iCTRLKit/JSONRPCServer.swift`: counted as a method that changes the screen.
 - `iCTRLKit/RPCMethod.swift`: its entry in the published schema.
+
+## Signed builds
+
+Xcode can select a provisioning profile that disappears before it gets embedded in the
+app. When Xcode reports a missing `.mobileprovision` input in `Provisioning Profiles/`,
+the `Makefile` uses `Scripts/xcodebuild-signed.sh` to retry the signed build once so Xcode
+can select the current profile. The retry uses the same arguments and keeps both attempts
+visible. Unsigned builds still call `xcodebuild` directly.
+
+When updating iCTRL, check that a second failure still stops packaging and that other
+signing errors fail on the first attempt. Run `Scripts/test-xcodebuild-retry.sh` from
+`vendor/iCTRL` to check these cases without a signing team.
+
+## Building the runner
 
 Build it under a bundle prefix of your own (the first run takes your signing team from the
 keychain and writes `iCTRL/Config/Local.xcconfig`, which is not tracked):
