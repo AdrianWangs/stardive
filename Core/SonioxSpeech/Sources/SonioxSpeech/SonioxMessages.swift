@@ -99,6 +99,8 @@ struct SonioxTranscript: Equatable {
     var tokens: [SonioxToken]
     /// Milliseconds of the stream's audio, from its start, that Soniox has turned into final tokens.
     var finalAudioMs: Double
+    /// Includes tentative words and silence, not just final tokens.
+    var totalAudioMs: Double
     /// The last response of a stream that the client ended.
     var finished: Bool
 }
@@ -134,6 +136,7 @@ enum SonioxServerMessage: Equatable {
         return .transcript(SonioxTranscript(
             tokens: wire.tokens ?? [],
             finalAudioMs: wire.finalAudioMs ?? 0,
+            totalAudioMs: wire.totalAudioMs ?? wire.finalAudioMs ?? 0,
             finished: wire.finished ?? false
         ))
     }
@@ -143,6 +146,7 @@ enum SonioxServerMessage: Equatable {
         var id: Int?
         var tokens: [SonioxToken]?
         var finalAudioMs: Double?
+        var totalAudioMs: Double?
         var finished: Bool?
         var errorCode: Int?
         var errorMessage: String?
@@ -150,6 +154,7 @@ enum SonioxServerMessage: Equatable {
         enum CodingKeys: String, CodingKey {
             case type, id, tokens, finished
             case finalAudioMs = "final_audio_proc_ms"
+            case totalAudioMs = "total_audio_proc_ms"
             case errorCode = "error_code"
             case errorMessage = "error_message"
         }

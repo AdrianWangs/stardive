@@ -40,6 +40,8 @@ actor SonioxSession {
         /// The highest ping id answered.
         var pingsAnswered = 0
         var pinger: Task<Void, Never>?
+        var processedMs = 0.0
+        var awaitingFinalize = false
     }
 
     private let settings: Settings
@@ -66,6 +68,7 @@ actor SonioxSession {
     private var pump: Task<Void, Never>?
     private var reconnection: Task<Void, Never>?
     private var fallback: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
+    private var waitingForAudio: (deadline: ContinuousClock.Instant, bytes: Int)?
 
     /// - Parameters:
     ///   - events: where speech events go; finished when the session ends.
@@ -250,6 +253,10 @@ actor SonioxSession {
             }
         case let .transcript(transcript):
             streamAnswered()
+            connection?.processedMs = transcript.totalAudioMs
+            if transcript.tokens.contains(where: { $0.isFinal && $0.text == SonioxToken.finalizeMarker }) {
+                connection?.awaitingFinalize = false
+            }
             ledger.confirm(throughStreamByte: Int(transcript.finalAudioMs * Double(bytesPerSecond) / 1000) & ~1)
             for event in assembler.consume(transcript.tokens, at: .now) { events.yield(event) }
             scheduleFallback()
@@ -293,6 +300,7 @@ actor SonioxSession {
         connection.pinger?.cancel()
         connection.socket.close()
         self.connection = nil
+        waitingForAudio = nil
         ledger.streamEnded()
     }
 
@@ -300,10 +308,15 @@ actor SonioxSession {
 
     private func scheduleFallback() {
         let deadline = assembler.fallbackDeadline
+        if waitingForAudio?.deadline != deadline { waitingForAudio = nil }
         guard deadline != fallback?.deadline else { return }
         fallback?.task.cancel()
         fallback = nil
-        guard let deadline else { return }
+        guard let deadline, connection?.awaitingFinalize == false else { return }
+        if waitingForAudio != nil {
+            fallbackDue()
+            return
+        }
         let task = Task {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             self.fallbackDue()
@@ -314,7 +327,24 @@ actor SonioxSession {
     /// Without a connection the fallback waits: the next stream restarts its delay.
     private func fallbackDue() {
         fallback = nil
-        guard phase == .running, let connection else { return }
+        guard phase == .running, let connection, let deadline = assembler.fallbackDeadline else { return }
+        // A quiet socket isn't evidence of silence. Wait for progress through the audio
+        // present at expiry, not a moving target as more mic buffers arrive.
+        let sent = ledger.streamBytesSent
+        let target = waitingForAudio?.bytes ?? sent
+        let processed = connection.processedMs * Double(bytesPerSecond) / 1000
+        guard processed >= Double(target) else {
+            waitingForAudio = (deadline, target)
+            return
+        }
+        waitingForAudio = nil
+        if processed < Double(sent) {
+            // New audio is in flight. Let the final tokens close this utterance; dropping
+            // everything through <fin> here could swallow the end of the command.
+            self.connection?.awaitingFinalize = true
+            connection.socket.send(.text(SonioxRequest.finalize))
+            return
+        }
         guard let utterance = assembler.expireFallback(at: .now) else {
             scheduleFallback()
             return

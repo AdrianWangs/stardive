@@ -44,7 +44,7 @@ final class SonioxMessagesTests: XCTestCase {
         let last = try XCTUnwrap(session.received.last)
         XCTAssertEqual(
             try SonioxServerMessage.parse(last.text),
-            .transcript(SonioxTranscript(tokens: [], finalAudioMs: 10570, finished: true))
+            .transcript(SonioxTranscript(tokens: [], finalAudioMs: 10570, totalAudioMs: 10570, finished: true))
         )
     }
 

@@ -26,6 +26,8 @@ final class SessionController: ObservableObject {
 
     static let shared = SessionController()
 
+    @Published private(set) var isStarting = false
+    @Published private(set) var isStopping = false
     @Published private(set) var isRunning = false
     @Published private(set) var phase: Phase = .listening
     @Published private(set) var label = "Idle"
@@ -35,18 +37,17 @@ final class SessionController: ObservableObject {
     @Published private(set) var level: Float = 0
 
     private let mic = MicCapture()
-    /// Apple's on-device recogniser, used when no Soniox key is stored.
-    private let appleSpeech = SpeechPipeline()
-    private var usingAppleSpeech = false
-    /// A test session takes its instructions from the debug server and recognises no speech.
-    private var ignoresSpeech = false
+    private var appleSpeech: SpeechPipeline?
+    private var inputMonitor: AudioInputMonitor?
+    private var speechTask: Task<Void, Never>?
+    private var speechName = "off"
     private let island = IslandController()
-    private var recognizer: SonioxSpeechRecognizer?
+    private var recognizer: (any SpeechRecognizing)?
     private var loop: AgentLoop?
     private var phone: RunnerClient?
     private var work: [Task<Void, Never>] = []
     private var meter: Timer?
-    private var isStarting = false
+    private var startup: Task<Void, Error>?
     private var startedAt: Date?
     private var modelName = ""
     private var lastTask: TaskMetrics?
@@ -66,9 +67,12 @@ final class SessionController: ObservableObject {
     /// `listening: false` starts a test session: the microphone runs only to keep the app alive
     /// in the background, and nothing it picks up is recognised or sent anywhere.
     func start(listening: Bool = true) async {
-        guard !isRunning, !isStarting else { return }
+        guard !isRunning, !isStarting, !isStopping else { return }
         isStarting = true
-        defer { isStarting = false }
+        defer {
+            startup = nil
+            isStarting = false
+        }
         problem = ""
         utterances = []
         lastTask = nil
@@ -76,26 +80,33 @@ final class SessionController: ObservableObject {
         phase = .thinking
         label = "Starting"
         heard = ""
-        await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
-
-        do {
-            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+        let startup = Task {
             let model = try makeModel()
+            if listening { prepareSpeech() }
+            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+            try Task.checkCancellation()
+            await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
+            try Task.checkCancellation()
             let phone = try await connectRunner()
+            try Task.checkCancellation()
             self.phone = phone
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model)
             self.loop = loop
             modelName = model.name
-            ignoresSpeech = !listening
             if listening {
-                try await startListening()
+                try await startListening(loop: loop)
             } else {
                 try mic.start()
                 log.add("test session: speech is not recognised")
             }
             follow(loop)
+        }
+        self.startup = startup
+        do {
+            try await startup.value
+            if startup.isCancelled { throw CancellationError() }
         } catch {
-            problem = describe(error)
+            if !startup.isCancelled { problem = describe(error) }
             await teardown()
             await island.end()
             label = "Idle"
@@ -103,18 +114,30 @@ final class SessionController: ObservableObject {
         }
 
         isRunning = true
+        monitorInput(listening: listening)
         startedAt = .now
         if !island.lastError.isEmpty { problem = island.lastError }
         meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                self.level = self.audioStats.level
+                guard let self, self.isRunning else { return }
+                let stats = self.mic.stats
+                self.inputMonitor?.check(buffers: stats.buffers)
+                if self.inputMonitor?.paused == false, self.level != stats.level {
+                    self.level = stats.level
+                }
             }
         }
     }
 
     func stop() async {
+        if let startup {
+            startup.cancel()
+            await recognizer?.stop()
+            return
+        }
         guard isRunning else { return }
+        isStopping = true
+        defer { isStopping = false }
         isRunning = false
         await teardown()
         level = 0
@@ -125,18 +148,58 @@ final class SessionController: ObservableObject {
     private func teardown() async {
         meter?.invalidate()
         meter = nil
+        inputMonitor?.stop()
+        inputMonitor = nil
         work.forEach { $0.cancel() }
         work = []
-        mic.onAudio = nil
-        mic.stop()
-        appleSpeech.stop()
-        usingAppleSpeech = false
-        ignoresSpeech = false
-        await loop?.stop()
+        let recognizer = detachInput()
+        speechName = "off"
+        let previous = loop
         loop = nil
         phone = nil
+        await previous?.stop()
         await recognizer?.stop()
+    }
+
+    private func detachInput() -> (any SpeechRecognizing)? {
+        speechTask?.cancel()
+        speechTask = nil
+        mic.stop()
+        appleSpeech?.stop()
+        appleSpeech = nil
+        let previous = recognizer
         recognizer = nil
+        return previous
+    }
+
+    private func monitorInput(listening: Bool) {
+        inputMonitor = AudioInputMonitor(engine: { [weak self] in self?.mic.engine }, pause: { [weak self] in
+            guard let self, let loop = self.loop else { return }
+            // Never join the start of a command from the old route to speech after the gap.
+            let previous = self.detachInput()
+            self.level = 0
+            self.show(.thinking, "Mic paused", heard: "Waiting for microphone input.")
+            Task {
+                await loop.stop()
+                await previous?.stop()
+            }
+        }, resume: { [weak self] in
+            guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
+            if listening {
+                self.prepareSpeech()
+                try await self.startListening(loop: loop)
+            } else {
+                try self.mic.start()
+            }
+            self.show(.listening, "Listening", heard: "")
+        }, fail: { [weak self] message in
+            guard let self, let loop = self.loop else { return }
+            self.problem = message
+            Task { [weak self] in
+                guard self?.loop === loop else { return }
+                await self?.stop()
+            }
+        })
     }
 
     // MARK: - Parts
@@ -185,39 +248,54 @@ final class SessionController: ObservableObject {
         return client
     }
 
-    private func startListening() async throws {
-        guard let key = SecretStore.get(.soniox) else {
+    private func prepareSpeech() {
+        recognizer = SecretStore.get(.soniox).map { SonioxSpeechRecognizer(apiKey: $0) }
+        speechName = recognizer == nil ? "apple" : "soniox"
+    }
+
+    private func startListening(loop: AgentLoop) async throws {
+        guard let recognizer else {
             try await SpeechPipeline.requestPermissions()
-            appleSpeech.onPartial = { [weak self] text in
-                Task { @MainActor in self?.receive(.partial(text)) }
+            try Task.checkCancellation()
+            let appleSpeech = SpeechPipeline()
+            self.appleSpeech = appleSpeech
+            appleSpeech.onPartial = { [weak self, weak appleSpeech] text in
+                Task { @MainActor in
+                    guard let appleSpeech, self?.appleSpeech === appleSpeech else { return }
+                    await self?.receive(.partial(text), from: loop)
+                }
             }
-            appleSpeech.onUtterance = { [weak self] text in
-                Task { @MainActor in self?.receive(.utterance(text)) }
+            appleSpeech.onUtterance = { [weak self, weak appleSpeech] text in
+                Task { @MainActor in
+                    guard let appleSpeech, self?.appleSpeech === appleSpeech else { return }
+                    await self?.receive(.utterance(text), from: loop)
+                }
             }
+            try mic.start(.native(appleSpeech.append))
             try appleSpeech.start()
-            usingAppleSpeech = true
             return
         }
-        let recognizer = SonioxSpeechRecognizer(apiKey: key)
-        self.recognizer = recognizer
-        work.append(Task { [weak self] in
-            for await event in recognizer.events {
-                self?.receive(event)
-            }
-        })
         try await recognizer.start(sampleRate: MicCapture.outputSampleRate)
-        mic.onAudio = { [recognizer] audio in recognizer.append(pcm16: audio) }
-        try mic.start()
+        try Task.checkCancellation()
+        speechTask = Task { [weak self] in
+            for await event in recognizer.events {
+                guard !Task.isCancelled else { break }
+                await self?.receive(event, from: loop)
+            }
+        }
+        try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) })
     }
 
     private func follow(_ loop: AgentLoop) {
         work.append(Task { [weak self] in
             for await status in loop.statuses {
+                guard !Task.isCancelled else { break }
                 self?.apply(status)
             }
         })
         work.append(Task { [weak self] in
             for await metrics in loop.metrics {
+                guard !Task.isCancelled else { break }
                 self?.lastTask = metrics
                 let early = metrics.startedEarlyBy > 0
                     ? String(format: ", started %.2f s before the sentence ended (%d early calls)", metrics.startedEarlyBy, metrics.earlyModelCalls)
@@ -229,19 +307,20 @@ final class SessionController: ObservableObject {
 
     // MARK: - Events
 
-    private func receive(_ event: SpeechEvent) {
-        guard let loop else { return }
+    private func receive(_ event: SpeechEvent, from loop: AgentLoop) async {
+        guard self.loop === loop else { return }
         switch event {
         case .partial(let text):
             if phase == .listening { show(.listening, "Listening", heard: text) }
-            Task { await loop.handle(partial: text) }
+            await loop.handle(partial: text)
         case .utterance(let text):
             utterances.append(text)
             log.add("heard: \(text)")
-            Task { await loop.handle(utterance: text) }
+            await loop.handle(utterance: text)
         case .failed(let reason):
             log.add("speech failed: \(reason)")
             problem = reason
+            await stop()
         }
     }
 
@@ -284,6 +363,7 @@ final class SessionController: ObservableObject {
     }
 
     private func apply(_ status: AgentStatus) {
+        guard inputMonitor?.paused != true else { return }
         let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
         let detail = status.detail.isEmpty ? (utterances.last ?? "") : status.detail
         show(phase, status.label, heard: detail, countdown: status.countdown.map { Int($0.rounded(.up)) })
@@ -302,13 +382,9 @@ final class SessionController: ObservableObject {
 
     // MARK: - Status
 
-    private var audioStats: (buffers: Int, level: Float) {
-        usingAppleSpeech ? appleSpeech.audioStats : mic.stats
-    }
-
     /// A snapshot for the debug server and for tests.
     func status() -> [String: Any] {
-        let audio = audioStats
+        let audio = mic.stats
         var result: [String: Any] = [
             "running": isRunning,
             "phase": phase.rawValue,
@@ -319,7 +395,7 @@ final class SessionController: ObservableObject {
             "audio_buffers": audio.buffers,
             "audio_level": audio.level,
             "model": modelName,
-            "speech": ignoresSpeech ? "off" : usingAppleSpeech ? "apple" : "soniox",
+            "speech": speechName,
             "island_showing": island.isShowing,
             "island_updates": island.updatesSent,
             "island_error": island.lastError,

@@ -28,6 +28,9 @@ struct AudioLedger {
     /// stream is open.
     var backlog: Int { onStream ? audio.count - sentCount : audio.count }
 
+    /// Position in the current stream, including audio already removed from the replay buffer.
+    var streamBytesSent: Int { streamOffset + sentCount }
+
     mutating func append(_ chunk: Data) {
         audio.append(chunk)
     }

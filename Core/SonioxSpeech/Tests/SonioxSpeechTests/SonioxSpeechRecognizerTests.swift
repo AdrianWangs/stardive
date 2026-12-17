@@ -237,6 +237,67 @@ final class SonioxSpeechRecognizerTests: XCTestCase {
         XCTAssertEqual(recorder.utterances, ["Open Notes"])
     }
 
+    func testDelayedFinalWordsAreNotLostToTheFallback() async throws {
+        let server = FakeSoniox()
+        let recognizer = makeRecognizer(server, fallbackDelay: .milliseconds(150))
+        let recorder = EventRecorder(recognizer.events)
+        try await recognizer.start(sampleRate: 16_000)
+        let socket = try XCTUnwrap(server.sockets.first)
+        recognizer.append(pcm16: audio(32_000))
+        socket.reply(transcriptJSON([("Text mom that", false)]))
+        try await eventually { recorder.partials.last == "Text mom that" }
+        recognizer.append(pcm16: audio(64_000))
+        try await eventually { socket.sentAudio.count == 96_000 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(recorder.utterances, [])
+        XCTAssertFalse(socket.sentTexts.contains(SonioxRequest.finalize))
+
+        socket.reply(transcriptJSON([("Text mom that I'm running late", true), ("<end>", true)], finalMs: 3000))
+        socket.reply(transcriptJSON([("Next", false)], finalMs: 3000))
+        try await eventually { recorder.partials.last == "Next" }
+        XCTAssertEqual(recorder.utterances, ["Text mom that I'm running late"])
+    }
+
+    func testFallbackWaitsForFinalTokensWhenNewAudioKeepsArriving() async throws {
+        let server = FakeSoniox()
+        let recognizer = makeRecognizer(server, fallbackDelay: .milliseconds(100))
+        let recorder = EventRecorder(recognizer.events)
+        try await recognizer.start(sampleRate: 16_000)
+        let socket = try XCTUnwrap(server.sockets.first)
+        recognizer.append(pcm16: audio(32_000))
+        try await eventually { socket.sentAudio.count == 32_000 }
+        socket.reply(transcriptJSON([("Open", false)]))
+        try await eventually { recorder.partials.last == "Open" }
+        try await Task.sleep(for: .milliseconds(200))
+        recognizer.append(pcm16: audio(3200))
+        try await eventually { socket.sentAudio.count == 35_200 }
+        socket.reply(#"{"tokens":[{"text":"Open","is_final":false}],"final_audio_proc_ms":0,"total_audio_proc_ms":1000}"#)
+        try await eventually { socket.sentTexts.contains(SonioxRequest.finalize) }
+        XCTAssertEqual(recorder.utterances, [])
+        socket.reply(transcriptJSON([("Open Notes", true), ("<fin>", true)], finalMs: 1100))
+        try await eventually { recorder.utterances == ["Open Notes"] }
+        XCTAssertEqual(socket.sentTexts.filter { $0 == SonioxRequest.finalize }.count, 1)
+    }
+
+    func testFallbackDoesNotDiscardAudioPendingOnDisconnect() async throws {
+        let server = FakeSoniox()
+        let recognizer = makeRecognizer(server, fallbackDelay: .milliseconds(100))
+        let recorder = EventRecorder(recognizer.events)
+        try await recognizer.start(sampleRate: 16_000)
+        let first = try XCTUnwrap(server.sockets.first)
+        let clip = audio(32_000)
+        recognizer.append(pcm16: clip)
+        try await eventually { first.sentAudio == clip }
+        first.reply(transcriptJSON([("Open", false)]))
+        try await eventually { recorder.partials.last == "Open" }
+        try await Task.sleep(for: .milliseconds(200))
+        first.disconnect()
+        try await eventually { server.sockets.count == 2 && server.sockets[1].sentAudio == clip }
+        server.sockets[1].reply(transcriptJSON([("Open Notes", true), ("<end>", true)], finalMs: 1000))
+        try await eventually { !recorder.utterances.isEmpty }
+        XCTAssertEqual(recorder.utterances, ["Open Notes"])
+    }
+
     func testTheFallbackWaitsWhileReconnecting() async throws {
         let server = FakeSoniox()
         let recognizer = makeRecognizer(
@@ -277,8 +338,8 @@ final class SonioxSpeechRecognizerTests: XCTestCase {
         socket.reply(transcriptJSON([("Go", true), (" home", true)], finalMs: 100, finished: true))
         await stopping.value
 
-        XCTAssertEqual(recorder.utterances, ["Go home"])
         try await eventually { recorder.finished }
+        XCTAssertEqual(recorder.utterances, ["Go home"])
         XCTAssertTrue(socket.isClosed)
         recognizer.append(pcm16: audio(10))
         try await Task.sleep(for: .milliseconds(50))
@@ -305,6 +366,7 @@ final class SonioxSpeechRecognizerTests: XCTestCase {
         try await eventually { second.sentTexts.last == "" }
         second.reply(transcriptJSON([("Go", true), (" home", true)], finalMs: 100, finished: true))
         await stopping.value
+        try await eventually { recorder.finished }
         XCTAssertEqual(recorder.utterances, ["Go home"])
     }
 
@@ -342,6 +404,7 @@ final class SonioxSpeechRecognizerTests: XCTestCase {
         let began = ContinuousClock.now
         await recognizer.stop()
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(1))
+        try await eventually { recorder.finished }
         XCTAssertEqual(recorder.utterances, ["Maybe"])
     }
 

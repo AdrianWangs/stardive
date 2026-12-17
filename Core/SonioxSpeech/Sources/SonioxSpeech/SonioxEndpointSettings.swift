@@ -24,8 +24,8 @@ public struct SonioxEndpointSettings: Sendable, Equatable {
     public var maxDelay: Duration
 
     /// The local fallback endpoint: when the transcript of the utterance in progress has not changed
-    /// for this long, the recognizer ends the utterance itself and asks Soniox to finalize the audio
-    /// so far. Keep it above `maxDelay` so that Soniox's marker normally comes first. `nil` turns the
+    /// for this long, the recognizer waits until Soniox has processed that audio before asking it
+    /// to finalize. Keep it above `maxDelay` so that Soniox's marker normally comes first. `nil` turns the
     /// fallback off. Defaults to 2 s.
     public var fallbackDelay: Duration?
 

@@ -52,6 +52,16 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(STARDIVE_BUNDLE_PREFIX).stardive
+  StardiveTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Stardive
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(STARDIVE_BUNDLE_PREFIX).stardive.tests
   StardiveWidgets:
     type: app-extension
     platform: iOS
@@ -73,3 +83,5 @@ schemes:
         Stardive: all
     run:
       config: Debug
+    test:
+      targets: [StardiveTests]

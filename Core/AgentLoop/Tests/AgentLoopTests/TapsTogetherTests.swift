@@ -14,6 +14,34 @@ final class TapsTogetherTests: XCTestCase {
         }
     }
 
+    func testStopDuringTapGatherDoesNotSendThePendingTap() async throws {
+        let h = harness { $0.tapGatherPause = 2 }
+        h.model.reply(steps: [.emit(.tap(element: 2)), .stayOpen])
+        await h.say("press seven")
+        await eventually("the model request") { h.model.requests.count == 1 }
+        // Gathering waits on wall time, not the virtual clock.
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(h.phone.started.count, 0)
+        await h.loop.stop()
+        await h.backToListening()
+        XCTAssertTrue(h.phone.started.values.isEmpty)
+        XCTAssertFalse(h.statusLines.contains { $0.hasPrefix("acting Tapping") })
+    }
+
+    func testARevisionDuringTapGatherDiscardsTheOldReply() async throws {
+        let h = harness { $0.startsWhileSpeaking = true }
+        let gate = Gate()
+        h.model.reply(steps: [.emit(.tap(element: 2)), .hold(gate)])
+        h.model.reply(.tap(element: 3), .done(summary: "Eight"))
+        await h.hear("press seven")
+        await eventually("the early request") { h.model.requests.count == 1 }
+        try await Task.sleep(for: .milliseconds(40))
+        await h.say("press eight")
+        gate.open()
+        await h.backToListening()
+        XCTAssertEqual(h.phone.started.values, [.tap(element: 3)])
+    }
+
     func testTheKeysOfACalculationGoToThePhoneInOneRequest() async {
         let h = harness()
         let keys: [Action] = [.tap(element: 2), .tap(element: 5), .tap(element: 3), Screens.equalsKey]

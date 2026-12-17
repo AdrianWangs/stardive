@@ -274,12 +274,14 @@ final class InterruptionTests: XCTestCase {
     func testGoHomePressesHomeWithoutTheModel() async {
         for command in ["Go home.", "home"] {
             let h = Harness(screen: Screens.maps)
+            h.phone.failNextObserve("unavailable screen")
 
+            if command == "home" { await h.hear(command) }
             await h.say(command)
             await h.backToListening()
 
             XCTAssertEqual(h.phone.performed.values, [.home])
-            XCTAssertEqual(h.phone.looks.values, [false])
+            XCTAssertTrue(h.phone.looks.values.isEmpty)
             XCTAssertEqual(h.model.requests.count, 0)
             XCTAssertEqual(h.statusLines, ["listening Listening", "acting Going Home|\(command)", "listening Listening"])
         }
@@ -293,9 +295,24 @@ final class InterruptionTests: XCTestCase {
             await h.backToListening()
 
             XCTAssertEqual(h.phone.performed.values, [.swipe(swipe)])
+            XCTAssertTrue(h.phone.looks.values.isEmpty)
             XCTAssertEqual(h.model.requests.count, 0)
             XCTAssertEqual(h.statusLines, ["listening Listening", "acting Scrolling|\(command)", "listening Listening"])
         }
+    }
+
+    func testInterruptedLocalScrollSettlesBeforeTheNextLook() async {
+        let h = Harness(screen: Screens.maps)
+        let gate = Gate()
+        h.phone.holdPerforms(at: gate)
+        h.model.reply(.done(summary: "ok"))
+        await h.say("scroll down")
+        await eventually("scroll in flight") { h.phone.started.count == 1 }
+        await h.say("tap the first result")
+        gate.open()
+        await h.backToListening()
+        XCTAssertEqual(h.settling.calls.count, 1)
+        XCTAssertEqual(h.phone.busiest, 1)
     }
 
     func testANavigationCommandHaltsTheRunningTaskFirst() async {

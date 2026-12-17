@@ -8,7 +8,7 @@ struct ContentView: View {
             VStack(spacing: 6) {
                 Text("Stardive")
                     .font(.largeTitle.weight(.bold))
-                Text(session.isRunning ? session.label : "Tap Talk, then leave the app and speak.")
+                Text(session.isRunning || session.isStarting ? session.label : "Tap Talk, then leave the app and speak.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -46,20 +46,27 @@ struct ContentView: View {
 
             Button {
                 Task {
-                    if session.isRunning { await session.stop() } else { await session.start() }
+                    if session.isRunning || session.isStarting { await session.stop() } else { await session.start() }
                 }
             } label: {
-                Label(session.isRunning ? "Stop" : "Talk", systemImage: session.isRunning ? "stop.fill" : "waveform")
+                Label(buttonTitle, systemImage: session.isRunning || session.isStarting ? "stop.fill" : "waveform")
                     .font(.title3.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
             }
             .buttonStyle(.borderedProminent)
-            .tint(session.isRunning ? .red : .blue)
+            .tint(session.isRunning || session.isStarting ? .red : .blue)
+            .disabled(session.isStopping)
             .accessibilityIdentifier("talk-button")
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+    }
+
+    private var buttonTitle: String {
+        if session.isStarting { return "Cancel" }
+        if session.isStopping { return "Stopping…" }
+        return session.isRunning ? "Stop" : "Talk"
     }
 }
 

@@ -205,18 +205,17 @@ public actor AgentLoop {
             return
         }
         let now = clock.now()
-        if config.startsWhileSpeaking {
-            if var current = assignment, !current.isSpoken, activeTurn?.assignmentID == current.id {
-                guard current.spoken != heard else { return }
-                current.spoken = heard
-                assignment = current
-                speechMoved()
-                return
-            }
-            if LocalCommand(utterance: heard) == nil, Transcript.words(heard).count >= 2 {
-                begin(heard, isSpoken: false, at: now)
-                return
-            }
+        if config.startsWhileSpeaking, var current = assignment, !current.isSpoken, activeTurn?.assignmentID == current.id {
+            guard current.spoken != heard else { return }
+            current.spoken = heard
+            assignment = current
+            speechMoved()
+            return
+        }
+        guard LocalCommand(utterance: heard) == nil else { return }
+        if config.startsWhileSpeaking, Transcript.words(heard).count >= 2 {
+            begin(heard, isSpoken: false, at: now)
+            return
         }
         let hasFreshGlance = glance.map { now.timeIntervalSince($0.startedAt) < config.glanceFreshness } ?? false
         guard unfinishedWork == 0, !isGlancing, !hasFreshGlance else { return }
@@ -302,10 +301,11 @@ public actor AgentLoop {
             // once, and dropped: it shows the screen before this action.
             _ = await collectGlance()
             try Task.checkCancellation()
-            // `perform` needs a look to act against; the screen size is all these actions use.
-            let observation = try await onPhone { try await self.phone.observe(includeImage: false) }
+            // Home and vertical paging use neither coordinates nor elements.
+            let observation = Observation(jpeg: nil, width: 0, height: 0, elements: [])
+            // Cancellation of the request doesn't undo a gesture that reached the phone.
+            defer { unsettledSince = clock.now() }
             try await onPhone { try await self.phone.perform(action, decidedFrom: observation) }
-            unsettledSince = clock.now()
             emit(.listening)
         } catch {
             guard !Task.isCancelled, let failure = error as? TaskFailure else { return }
@@ -519,6 +519,10 @@ public actor AgentLoop {
                     while action.isTap, together.count < config.maxTapsTogether {
                         if trustAfter == .asObserved, config.tapGatherPause > 0 {
                             await reply.waitForArrival(upTo: config.tapGatherPause)
+                            try Task.checkCancellation()
+                            if let asked = heardThen, try speech(since: asked, for: turn) == .revised {
+                                return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
+                            }
                         }
                         let performed = turn.metrics.actions + together.count
                         guard let next = reply.takeArrivedAction(where: { tap in
