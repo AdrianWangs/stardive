@@ -15,20 +15,33 @@ final class SessionController: ObservableObject {
     enum Failure: Error, CustomStringConvertible {
         case microphoneDenied
         case noModelKey
+        case missingKey(String)
 
         var description: String {
             switch self {
             case .microphoneDenied: "Microphone access was denied."
-            case .noModelKey: "No model API key is stored on this iPhone."
+            case .noModelKey: "Add an OpenRouter API key in Settings to start."
+            case .missingKey(let provider): "Missing \(provider) API key. Add it in Settings or choose another model."
             }
         }
     }
 
     static let shared = SessionController()
 
+    let actionCatalog = ActionCatalog()
+    @Published var routing = OpenRouterRouting(rawValue: UserDefaults.standard.string(forKey: "actionRouting") ?? "") ?? .latency {
+        didSet { UserDefaults.standard.set(routing.rawValue, forKey: "actionRouting") }
+    }
+    @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
+        didSet { UserDefaults.standard.set(actionChoice.rawValue, forKey: "actionModel") }
+    }
+    @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
+        didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
+    }
     @Published private(set) var isStarting = false
     @Published private(set) var isStopping = false
     @Published private(set) var isRunning = false
+    var canConfigure: Bool { !isRunning && !isStarting && !isStopping }
     @Published private(set) var phase: Phase = .listening
     @Published private(set) var label = "Idle"
     @Published private(set) var heard = ""
@@ -64,10 +77,14 @@ final class SessionController: ObservableObject {
 
     // MARK: - Lifecycle
 
+    func settingsDidChange() {
+        if canConfigure { problem = "" }
+    }
+
     /// `listening: false` starts a test session: the microphone runs only to keep the app alive
     /// in the background, and nothing it picks up is recognised or sent anywhere.
     func start(listening: Bool = true) async {
-        guard !isRunning, !isStarting, !isStopping else { return }
+        guard canConfigure else { return }
         isStarting = true
         defer {
             startup = nil
@@ -82,7 +99,7 @@ final class SessionController: ObservableObject {
         heard = ""
         let startup = Task {
             let model = try makeModel()
-            if listening { prepareSpeech() }
+            if listening { try prepareSpeech() }
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
             await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
@@ -186,7 +203,7 @@ final class SessionController: ObservableObject {
         }, resume: { [weak self] in
             guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
             if listening {
-                self.prepareSpeech()
+                try self.prepareSpeech()
                 try await self.startListening(loop: loop)
             } else {
                 try self.mic.start()
@@ -204,8 +221,7 @@ final class SessionController: ObservableObject {
 
     // MARK: - Parts
 
-    /// With an OpenRouter key: DeepSeek V4.1 Flash, asked twice if it answers with nothing, then
-    /// Terra on OpenAI's priority tier. Without one: Inkling on Cerebras, then Terra on GMI Cloud.
+    /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
         let log = log
         func logged(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
@@ -214,9 +230,14 @@ final class SessionController: ObservableObject {
         let primary: (any ActionModel)?
         let secondary: (any ActionModel)?
         if let openRouter = SecretStore.get(.openrouter) {
-            primary = RetryingActionModel(logged(.deepSeekFlash(apiKey: openRouter)))
-            secondary = logged(.terraFast(apiKey: openRouter))
+            func routed(_ id: String) -> LoggedActionModel {
+                logged(.openRouterModel(id: id, apiKey: openRouter, routing: routing))
+            }
+            let id = actionChoice == .automatic ? ActionPreset.deepSeek.rawValue : actionChoice.rawValue
+            primary = RetryingActionModel(routed(id))
+            secondary = actionChoice == .automatic ? routed(ActionPreset.terra.rawValue) : nil
         } else {
+            guard actionChoice == .automatic else { throw Failure.missingKey("OpenRouter") }
             primary = SecretStore.get(.cerebras).map { RetryingActionModel(logged(.inkling(apiKey: $0))) }
             secondary = SecretStore.get(.gmi).map { logged(.terra(apiKey: $0)) }
         }
@@ -248,9 +269,24 @@ final class SessionController: ObservableObject {
         return client
     }
 
-    private func prepareSpeech() {
-        recognizer = SecretStore.get(.soniox).map { SonioxSpeechRecognizer(apiKey: $0) }
-        speechName = recognizer == nil ? "apple" : "soniox"
+    private func prepareSpeech() throws {
+        switch voiceChoice {
+        case .automatic, .soniox:
+            if let key = SecretStore.get(.soniox) {
+                recognizer = SonioxSpeechRecognizer(apiKey: key)
+                speechName = "soniox"
+            } else if voiceChoice == .soniox {
+                throw Failure.missingKey("Soniox")
+            } else {
+                speechName = "apple"
+            }
+        case .apple:
+            speechName = "apple"
+        case .openRouter(let model):
+            guard let key = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
+            recognizer = OpenRouterSpeechRecognizer(apiKey: key, model: model)
+            speechName = model.rawValue
+        }
     }
 
     private func startListening(loop: AgentLoop) async throws {

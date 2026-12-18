@@ -35,8 +35,10 @@ enum SecretStore {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func remove(_ name: Name) {
-        SecItemDelete(base(name) as CFDictionary)
+    @discardableResult
+    static func remove(_ name: Name) -> Bool {
+        let result = SecItemDelete(base(name) as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
     }
 
     /// Which secrets are present, for status displays. Never the values.

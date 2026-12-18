@@ -38,6 +38,45 @@ final class ChatCompletionsActionModelTests: XCTestCase {
 
     // MARK: - Request
 
+    func testCatalogAndRecommendedModelsRouteBySelectedPreference() throws {
+        for id in ActionPreset.allCases.map(\.rawValue) + ["example/vision"] {
+            for (routing, sort) in [(OpenRouterRouting.latency, "latency"), (.throughput, "throughput"), (.price, "price")] {
+                let model = ChatCompletionsActionModel.openRouterModel(id: id, apiKey: key, routing: routing)
+                let request = try model.makeURLRequest(for: .init(instruction: "Open Calendar", observation: screen))
+                let json = try body(of: request)
+                XCTAssertEqual(json["model"] as? String, id)
+                XCTAssertEqual(json["stream"] as? Bool, true)
+                let provider = try XCTUnwrap(json["provider"] as? [String: Any])
+                XCTAssertEqual(provider["sort"] as? String, sort)
+                XCTAssertEqual(provider["allow_fallbacks"] as? Bool, true)
+                XCTAssertNil(provider["order"])
+                XCTAssertTrue(model.configuration.sendsScreenshot)
+                XCTAssertEqual(model.configuration.coordinates, id == "google/gemini-3.5-flash" ? .normalized1000 : .points)
+            }
+        }
+    }
+
+    func testOpenRouterPresetsStreamVisionWithModelSpecificCoordinates() throws {
+        let presets: [(ChatCompletionsActionModel, String, ModelCoordinates)] = [
+            (.deepSeekFlash(apiKey: key), "deepseek/deepseek-v4.1-flash-1214", .points),
+            (.terraFast(apiKey: key), "openai/gpt-6.1-terra", .points),
+            (.geminiFlash(apiKey: key), "google/gemini-3.5-flash", .normalized1000),
+            (.opus(apiKey: key), "anthropic/claude-opus-5.5", .points),
+        ]
+        for (preset, id, coordinates) in presets {
+            let request = try preset.makeURLRequest(for: .init(instruction: "Open Calendar", observation: screen))
+            XCTAssertEqual(request.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(key)")
+            XCTAssertEqual(preset.configuration.coordinates, coordinates)
+            let json = try body(of: request)
+            XCTAssertEqual(json["model"] as? String, id)
+            XCTAssertEqual(json["stream"] as? Bool, true)
+            let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+            let parts = try XCTUnwrap(messages.last?["content"] as? [[String: Any]])
+            XCTAssertEqual(parts.last?["type"] as? String, "image_url")
+        }
+    }
+
     func testRequestShape() throws {
         let request = try model(extraBody: ["max_tokens": 2000, "stream_options": ["include_usage": true], "stream": false])
             .makeURLRequest(for: ModelRequest(instruction: "Work out 7 times 8", observation: screen))
