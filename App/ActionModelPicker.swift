@@ -42,18 +42,63 @@ struct ActionModelPicker: View {
         }
     }
 
-    private var preferences: some View {
+    @ViewBuilder private var preferences: some View {
+        @Bindable var catalog = catalog
+        let choice = session.actionChoice
+        let model = catalog.model(choice.primaryID)
+        let provider = catalog.provider(for: choice)
         Section {
-            Picker(selection: $session.routing) {
-                ForEach(OpenRouterRouting.allCases, id: \.self) { route in
-                    Text(route.title).tag(route)
+            if provider == nil {
+                Picker(selection: $catalog.routing) {
+                    ForEach(OpenRouterRouting.allCases, id: \.self) { route in
+                        Text(route.title).tag(route)
+                    }
+                } label: {
+                    Label("Routing", systemImage: "arrow.triangle.branch")
                 }
-            } label: {
-                Label("Routing", systemImage: "arrow.triangle.branch")
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("action-routing")
             }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("action-routing")
+            NavigationLink {
+                ProviderPicker(catalog: catalog, choice: choice)
+            } label: {
+                LabeledContent {
+                    Text(provider ?? "Automatic").lineLimit(1)
+                } label: {
+                    Label("Provider", systemImage: "server.rack")
+                }
+            }
+            .accessibilityIdentifier("action-provider")
+            if let levels = model.efforts, !levels.isEmpty {
+                let effort = Binding<String?>(
+                    get: { catalog.effort(for: choice) },
+                    set: { catalog.setEffort($0, for: choice) }
+                )
+                Picker(selection: effort) {
+                    Text(model.defaultEffort.map { "Default (\(effortTitle($0)))" } ?? "Model default")
+                        .tag(nil as String?)
+                    ForEach(levels, id: \.self) { level in
+                        Text(effortTitle(level)).tag(Optional(level))
+                    }
+                } label: {
+                    Label("Reasoning", systemImage: "brain")
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("action-effort")
+            }
+        } header: {
+            Text(choice == .automatic ? "Automatic · \(model.name)" : model.name)
+        } footer: {
+            if provider != nil {
+                Text("This provider overrides routing. Choose “Use routing preference” to reset it.")
+            } else if catalog.routing == .ultrafast {
+                Text("Ultra Fast may cost more. Falls back to priority, then standard endpoints.")
+            } else if catalog.routing == .recommended {
+                Text(recommendation(for: model.id))
+            }
+        }
 
+        Section {
             Button { choose(.automatic) } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "sparkles").foregroundStyle(.tint)
@@ -72,6 +117,22 @@ struct ActionModelPicker: View {
             .accessibilityIdentifier("automatic")
         } footer: {
             Text("OpenRouter base prices per 1M tokens. Images and provider rates can change the total.")
+        }
+    }
+
+    private func recommendation(for id: String) -> String {
+        switch ActionPreset(rawValue: id) {
+        case .deepSeek: "Tries Modal Fast, Fireworks Ultrafast, then Particle Fast. These tiers can cost more."
+        case .terra: "Tries OpenAI Fast before standard. Priority pricing may apply."
+        default: "Prefers the lowest response latency."
+        }
+    }
+
+    private func effortTitle(_ effort: String) -> String {
+        switch effort {
+        case "none": "Off"
+        case "xhigh": "Extra high"
+        default: effort.capitalized
         }
     }
 

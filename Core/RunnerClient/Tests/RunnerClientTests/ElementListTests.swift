@@ -95,6 +95,59 @@ final class ElementListTests: XCTestCase {
 
     // MARK: - Reading the text format
 
+    func testInsetSheetClipsTranslatedControlsAndDoesNotShiftSiblings() {
+        let nodes = PageSource.parse("""
+        Application, {{0, 0}, {956, 440}}
+          Sheet, {{218, 40}, {520, 360}}
+            Image, {{218, 40}, {520, 360}}
+            Other, {{0, 0}, {520, 360}}
+              NavigationBar, {{0, 8}, {520, 48}}
+                Button, label: 'OK', {{460, 12}, {40, 40}}
+              Image, label: 'Partial', {{-20, 340}, {80, 80}}
+              Button, label: 'Hidden', {{20, 365}, {40, 40}}
+            Button, label: 'Outside', {{240, 60}, {40, 40}}
+        """)
+        let elements = ElementList.elements(from: nodes, screen: Frame(x: 0, y: 0, width: 956, height: 440))
+        XCTAssertEqual(elements.map(\.label), ["OK", "Partial", "Outside"])
+        XCTAssertEqual(elements.map(\.centerX), [698, 248, 260])
+        XCTAssertEqual(elements.map(\.centerY), [72, 390, 80])
+    }
+
+    func testAbsoluteAndAmbiguousSubtreesStayInScreenPoints() {
+        let nodes = PageSource.parse("""
+        Application, {{0, 0}, {440, 956}}
+          Other, id: 'TUINativePhotoPicker', {{0, 62}, {440, 894}}
+            Other, {{0, 0}, {440, 894}}
+              NavigationBar, {{0, 82}, {440, 96}}
+                Button, label: 'Done', {{380, 120}, {36, 36}}
+          Other, {{0, 100}, {440, 500}}
+            Other, {{0, 0}, {440, 500}}
+              Button, label: 'No evidence', {{0, 200}, {40, 40}}
+          ScrollView, {{0, 100}, {440, 500}}
+            Other, {{0, 100}, {440, 500}}
+              Other, {{0, 0}, {440, 500}}
+                NavigationBar, {{0, 20}, {440, 96}}
+                  Button, label: 'Scrolling', {{0, 58}, {40, 40}}
+          Other, {{0, 62}, {440, 894}}
+            Other, {{0, 0}, {440, 956}}
+              NavigationBar, {{0, 20}, {440, 96}}
+                Button, label: 'Different size', {{0, 58}, {40, 40}}
+        """)
+        let elements = ElementList.elements(from: nodes, screen: Frame(x: 0, y: 0, width: 440, height: 956))
+        XCTAssertEqual(elements.map(\.centerY), [138, 220, 78, 78])
+    }
+
+    func testMalformedFramesDoNotBecomeTapTargets() {
+        let nodes = PageSource.parse("""
+        Application, {{0, 0}, {440, 956}}
+          Button, label: 'Infinite', {{0, 0}, {inf, 60}}
+          Button, label: 'Extra', {{20, bad, 30}, {50, 60}}
+          Button, label: 'Valid', {{20, 30}, {50, 60}}
+        """)
+        let elements = ElementList.elements(from: nodes, screen: Frame(x: 0, y: 0, width: 440, height: 956))
+        XCTAssertEqual(elements.map(\.label), ["Valid"])
+    }
+
     func testLabelsKeepCommasAndQuotes() {
         let nodes = PageSource.parse(
             "Application, label: 'Notes', {{0, 0}, {440, 956}}\n"

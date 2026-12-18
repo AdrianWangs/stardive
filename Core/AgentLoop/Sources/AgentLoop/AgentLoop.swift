@@ -18,7 +18,8 @@ import StardiveProtocol
 /// turn starts from the partial transcript as soon as it has two words, and the model is told
 /// the sentence is unfinished. Steps that cannot depend on the rest of the sentence run at
 /// once: opening an app, tapping a control. Everything else is held until the sentence ends:
-/// typing, `enter`, `say`, `done`, anything risky, and any step aimed at the name the transcript
+/// typing, `enter`, `say`, `done`, non-keypad coordinates, taps in X, anything risky,
+/// and any step aimed at the name the transcript
 /// ends in, since "open Google" may become "open Google Translate". If the sentence then ends
 /// with the words the model was asked with, the held steps run; if the user said more, or the
 /// recogniser revised what it heard, the model is asked again with the newer words and the
@@ -105,6 +106,7 @@ public actor AgentLoop {
     /// after an action nobody waited out (an interrupted batch, a batch that ended in `done`, a
     /// local command) settles before it looks.
     private static let unsettledWindow: TimeInterval = 1.5
+    private static let tapFreshness: TimeInterval = 2
 
     public init(
         phone: any PhoneControl,
@@ -360,6 +362,8 @@ public actor AgentLoop {
         var lookedAt = clock.now()
         while true {
             emit(.thinking(about: heard(in: turn)))
+            let before = observation
+            let performed = turn.metrics.actions
             let end = try await runBatch(decidedFrom: observation, turn: &turn)
             if case .done = end { return }
             // Checked before settling and looking, which would only delay the error. Calls
@@ -370,6 +374,8 @@ public actor AgentLoop {
             switch end {
             case .done:
                 return
+            case .reconsider(let checked):
+                observation = checked
             case .askAgain where clock.now().timeIntervalSince(lookedAt) <= config.earlyLookLifetime:
                 continue
             case .askAgain, .lookAgain(afterTouching: false):
@@ -379,6 +385,11 @@ public actor AgentLoop {
                 unsettledSince = nil
             case .lookAgain(afterTouching: true):
                 observation = try await settledLook()
+            }
+            if turn.metrics.actions > performed {
+                noteTapResult(before: before, after: observation, turn: &turn)
+            } else if !before.sameControls(as: observation) {
+                turn.missedPoint = nil
             }
             lookedAt = clock.now()
         }
@@ -403,12 +414,44 @@ public actor AgentLoop {
 
     private enum BatchEnd {
         case done
+        case reconsider(Observation)
         /// The model must decide again from a new look. `afterTouching` is false when the batch
         /// performed nothing on the phone, so there is no change to wait out.
         case lookAgain(afterTouching: Bool)
-        /// The model must decide again because the user has said more, and the batch performed
-        /// nothing on the phone: the look it decided from still serves while it is recent.
+        /// Nothing was performed; the same look can serve a revised instruction or target.
         case askAgain
+    }
+
+    /// Keep this on the ordinary action path so cancellation, countdowns, target freshness
+    /// and action limits apply even when no model is needed.
+    private func openPostComposer(on initial: Observation, turn: inout Turn) async throws -> BatchEnd {
+        var screen = initial
+        if !PostComposer.isX(screen) {
+            let launch = ReplyEvents()
+            launch.add(.action(.open(app: "X")))
+            launch.end(.success(()))
+            _ = try await carryOut(launch, decidedFrom: screen, askedWhileHearing: nil, turn: &turn)
+            screen = try await onPhone { try await self.phone.observe(includeImage: false) }
+        }
+        if !PostComposer.editorVisible(screen), PostComposer.button(on: screen) == nil {
+            try await clock.sleep(seconds: 0.15)
+            try Task.checkCancellation()
+            screen = try await onPhone { try await self.phone.observe(includeImage: false) }
+        }
+        let steps = ReplyEvents()
+        if !PostComposer.editorVisible(screen) {
+            guard let target = PostComposer.button(on: screen) else {
+                throw TaskFailure.phone("Couldn't identify the Compose post button. Open X's Home tab and try again.")
+            }
+            steps.add(.action(.tap(element: target.index)))
+        }
+        steps.add(.action(.done(summary: "Post editor open")))
+        steps.end(.success(()))
+        let result = try await carryOut(steps, decidedFrom: screen, askedWhileHearing: nil, openingPost: true, turn: &turn)
+        guard case .done = result else {
+            throw TaskFailure.phone("Couldn't verify the post editor. Stopped without another tap.")
+        }
+        return .done
     }
 
     /// Makes one model call and performs the actions of its reply as they arrive.
@@ -421,6 +464,13 @@ public actor AgentLoop {
         guard let assignment, try owns(turn) else { throw CancellationError() }
         noteSentenceEnd(in: &turn)
         let early = !assignment.isSpoken
+        if PostComposer.requested(assignment.spoken, on: observation) {
+            if early {
+                _ = try await speechAfter(assignment.spoken, for: turn)
+                return .askAgain
+            }
+            return try await openPostComposer(on: observation, turn: &turn)
+        }
         let request = ModelRequest(
             instruction: assignment.instruction, observation: observation, history: assignment.history,
             sentenceUnfinished: early
@@ -449,12 +499,14 @@ public actor AgentLoop {
         _ reply: ReplyEvents,
         decidedFrom observation: Observation,
         askedWhileHearing: String?,
+        openingPost: Bool = false,
         turn: inout Turn
     ) async throws -> BatchEnd {
         var trust = ScreenTrust.asObserved
         var announcedRisk: String?
         var sawAction = false
         var touchedPhone = false
+        var expectsEditor = false
         // Nil once the sentence has ended as the model heard it; the reply is then an ordinary one.
         var heardThen = askedWhileHearing
         do {
@@ -470,6 +522,9 @@ public actor AgentLoop {
                 sawAction = true
 
                 if let asked = heardThen {
+                    if PostComposer.requested(heard(in: turn), on: observation) {
+                        return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
+                    }
                     var speech = try speech(since: asked, for: turn)
                     // "wait" is the model saying that nothing is certain yet. It is never carried
                     // out: the model is asked again when the user has said more or has finished.
@@ -489,6 +544,11 @@ public actor AgentLoop {
 
                 switch action {
                 case .done(let summary):
+                    if expectsEditor {
+                        let checked = try await settledLook()
+                        let opened = openingPost ? PostComposer.editorVisible(checked) : checked.openedEditor(since: observation)
+                        guard opened else { return .reconsider(checked) }
+                    }
                     record(CompletedStep(action: action), for: turn.assignmentID)
                     end(turn.assignmentID)
                     turn.isDone = true
@@ -508,7 +568,17 @@ public actor AgentLoop {
                         record(CompletedStep(action: action, outcome: "failed: \(problem)"), for: turn.assignmentID)
                         return .lookAgain(afterTouching: touchedPhone)
                     }
-                    if let risk = announcedRisk ?? RiskGate.risk(of: action, in: observation) {
+                    if observation.repeatsEditorTap(action, missed: turn.unconfirmedEditor) {
+                        throw TaskFailure.phone("The editor didn't open. Stopped before tapping the same button again.")
+                    }
+                    if turn.missedPoint?.repeats(action) == true {
+                        throw TaskFailure.phone("The last taps didn't change the controls. Stopped before tapping there again.")
+                    }
+                    if action.isTap, let conflict = observation.conflictingTap(action, instruction: heard(in: turn)) {
+                        record(CompletedStep(action: action, outcome: conflict), for: turn.assignmentID)
+                        return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
+                    }
+                    if config.confirmationSeconds > 0, let risk = announcedRisk ?? RiskGate.risk(of: action, in: observation) {
                         try await countDown(to: risk)
                     }
                     announcedRisk = nil
@@ -528,6 +598,9 @@ public actor AgentLoop {
                         guard let next = reply.takeArrivedAction(where: { tap in
                             guard tap.isTap, trustAfter.permits(tap), performed < config.maxActions,
                                   observation.problem(with: tap) == nil,
+                                  turn.missedPoint?.repeats(tap) != true,
+                                  !observation.repeatsEditorTap(tap, missed: turn.unconfirmedEditor),
+                                  observation.conflictingTap(tap, instruction: heard(in: turn)) == nil,
                                   RiskGate.risk(of: tap, in: observation) == nil else { return false }
                             guard let asked = heardThen else { return true }
                             return !needsRestOfSentence(tap, on: observation, heard: asked)
@@ -535,8 +608,22 @@ public actor AgentLoop {
                         together.append(next)
                         trustAfter = trustAfter.after(next, decidedFrom: observation)
                     }
+                    if action.isTap, clock.now().timeIntervalSince(observation.capturedAt) >= Self.tapFreshness {
+                        let fresh = try await onPhone { try await self.phone.observe(includeImage: false) }
+                        guard (!openingPost || PostComposer.button(on: fresh) != nil),
+                              together.allSatisfy({ fresh.stillShows($0, from: observation) }) else {
+                            record(CompletedStep(action: action, outcome: "not tapped: target changed; choose from the new screen"),
+                                   for: turn.assignmentID)
+                            return .lookAgain(afterTouching: touchedPhone)
+                        }
+                        if let asked = heardThen, try speech(since: asked, for: turn) == .revised {
+                            return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
+                        }
+                    }
                     emit(.acting(action, detail: heard(in: turn)))
                     try await perform(together, decidedFrom: observation, turn: &turn)
+                    expectsEditor = together.last.flatMap { observation.target(of: $0)?.editorKind } != nil
+                    if trustAfter != .asObserved { turn.unconfirmedEditor = nil }
                     touchedPhone = true
                     trust = trustAfter
                 }
@@ -654,6 +741,9 @@ public actor AgentLoop {
         case .open(let app):
             return Transcript.endsInside(heard, name: app)
         case .tap, .tapPoint:
+            // In X, "create a new…" can still mean a post or a message.
+            if PostComposer.isX(observation) { return true }
+            if case .tapPoint(let x, let y) = action, !observation.isOnKeypad(x: x, y: y) { return true }
             if RiskGate.risk(of: action, in: observation) != nil { return true }
             guard let target = observation.target(of: action) else { return false }
             return Transcript.endsInside(heard, name: target.label)
@@ -730,6 +820,24 @@ public actor AgentLoop {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw TaskFailure.phone(TaskFailure.describe(error))
+        }
+    }
+
+    private func noteTapResult(before: Observation, after: Observation, turn: inout Turn) {
+        let previousPoint = turn.missedPoint
+        turn.missedPoint = nil
+        guard assignment?.id == turn.assignmentID, let step = assignment?.history.last,
+              step.action.isTap, step.outcome == "ok", let index = assignment?.history.indices.last else { return }
+        if let target = before.target(of: step.action), target.editorKind != nil {
+            let opened = after.openedEditor(since: before)
+            if !opened, before.appBundleID == after.appBundleID { turn.unconfirmedEditor = target }
+            assignment?.history[index].outcome = opened
+                ? "editor opened" : "touch sent, no editor visible; check the screen before continuing"
+        } else if before.sameControls(as: after), ScreenTrust.asObserved.after(step.action, decidedFrom: before) == .unknown {
+            assignment?.history[index].outcome = "touch sent, controls unchanged; do not blindly repeat"
+            if case .tapPoint(let x, let y) = step.action, !before.keyboardVisible {
+                turn.missedPoint = MissedPoint(x: x, y: y, previous: previousPoint)
+            }
         }
     }
 
@@ -820,6 +928,8 @@ private struct Turn: Sendable {
     var metrics: TaskMetrics
     var firstEmittedAt: Date?
     var firstPerformedAt: Date?
+    var unconfirmedEditor: ScreenElement?
+    var missedPoint: MissedPoint?
     /// The text of the turn's latest `say`.
     var answer: String?
     /// Whether the model has declared the instruction complete.

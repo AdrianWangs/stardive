@@ -37,7 +37,9 @@ public enum ActionPrompt {
         - Emit every action you can decide from this screen, in order, then stop. Unless you \
         emitted done, you will then be shown the new screen. Stop after an action that leads to \
         a screen you cannot see yet.
-        - Prefer tap <n>. Use tap_xy only for something in the screenshot that no listed element \
+        - Prefer tap <n> on the most specific control. Match its label, position and icon. \
+        For a new post choose "Compose post" over a generic "add"; opening a draft is not \
+        permission to press Post. Use tap_xy only for something in the screenshot that no listed element \
         fits. Copy its y from a listed element in the same row and its x from one in the same \
         column; otherwise \(readPoint).
         - A key listed as "unlabelled key" is on screen but the phone gave no name for it: tell \
@@ -52,8 +54,10 @@ public enum ActionPrompt {
         nothing is certain yet, reply with just: wait
         - When the instruction is complete, or your actions will complete it, end with done.
         - Steps already taken were performed on earlier screens. Their numbers refer to those \
-        screens, not this one; the name in brackets is what was tapped. Continue after them; \
-        never redo a step that is ok. If one failed, try another way.
+        screens, not this one; the name in brackets is what was tapped. For a tap, ok means \
+        the touch was sent, not that it worked. Check the current screen before continuing. \
+        If the expected result is missing, try a different control or explain the problem. \
+        Never repeat a send, post, payment or deletion to check whether it worked.
         """
     }
 
@@ -86,8 +90,27 @@ public enum ActionPrompt {
         for element in observation.elements {
             let center = coordinates.fromScreen(x: element.centerX, y: element.centerY, width: observation.width, height: observation.height)
             text += "\n\(element.index) \(element.kind)\(quotedName(of: element)) at \(integer(center.x)),\(integer(center.y))"
+            if element.kind == "Button", !element.label.isEmpty {
+                text += buttonHint(element, on: observation)
+            }
         }
         return text
+    }
+
+    private static func buttonHint(_ button: ScreenElement, on screen: Observation) -> String {
+        let x = button.centerX, y = button.centerY
+        var hint = ""
+        if (x < screen.width / 3 || x > screen.width * 2 / 3),
+           (y < screen.height / 3 || y > screen.height * 2 / 3) {
+            hint = " [\(y < screen.height / 2 ? "top" : "bottom") \(x < screen.width / 2 ? "left" : "right")]"
+        }
+        // Some apps use opaque record IDs or user text as identifiers. Only include short control names.
+        let id = button.identifier
+        if id.count <= 48, id.lowercased().hasSuffix("button"), id.lowercased() != button.label.lowercased(),
+           id.allSatisfy({ $0.isASCII && ($0.isLetter || "._-".contains($0)) }) {
+            hint += " id:\(id)"
+        }
+        return hint
     }
 
     /// The element's label, or its identifier when it has no label, quoted with a leading space;

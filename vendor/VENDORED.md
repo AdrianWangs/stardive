@@ -45,6 +45,17 @@ Touched files (the new code is marked "Stardive addition"):
 - `iCTRLKit/JSONRPCServer.swift`: counted as a method that changes the screen.
 - `iCTRLKit/RPCMethod.swift`: its entry in the published schema.
 
+## `type` without the append warning
+
+Stardive sends `check_existing: false` on text entry. The focused-field query used only
+for `append_warning` can stall the X composer until iOS terminates it. Stardive ignores
+that warning and does not need the query. The normal keyboard checks, on-screen keyboard
+fallback, `clear` and `submit` are unchanged.
+
+`iCTRLKit/RPCMethod.swift` advertises the option, `iCTRLUITests/ActionCommand.swift`
+defaults it to true, and `iCTRLUITests/ActionHandler.swift` gates the lookup. Update both
+Stardive and the runner: older runners ignore the option and still perform the query.
+
 ## Signed builds
 
 Xcode can select a provisioning profile that disappears before it gets embedded in the

@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `tap_points` method.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` and `type.check_existing`.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import Foundation
@@ -210,6 +210,7 @@ struct RPCMethodRegistry {
                 RPCParamDef(name: "settle", type: "boolean", required: false, description: "Default true: after the action, wait until the screen stops changing (compares low-res frames; up to settle_timeout) and report it in `settle`. false = return right after the action."),
                 RPCParamDef(name: "settle_timeout", type: "number", required: false, description: "Max seconds to wait for the screen to settle (default 2, max 3)."),
                 RPCParamDef(name: "text", type: "string", required: true, description: "Text to type (optional if clear:true — then it just empties the field)"),
+                RPCParamDef(name: "check_existing", type: "boolean", required: false, description: "Default true. Set false to skip reading the focused field for append_warning. Typing still appends unless clear:true."),
                 RPCParamDef(name: "clear", type: "boolean", required: false, description: "Empty the field before typing. Use whenever you are REPLACING contents — typing alone APPENDS, so a search box still holding the last query silently searches the concatenation (measured: '椰子汁' typed into a box holding '黄桃' searched '黄桃椰子汁'). The response carries append_warning when this is detected, but detection needs a readable focused field, so prefer clear:true over relying on it. Field must be focused first."),
                 RPCParamDef(name: "submit", type: "boolean", required: false, description: "Append Return/Search to submit the field (recommended for search boxes)"),
                 RPCParamDef(name: "x", type: "number", required: false, description: "Tap X to focus before typing"),

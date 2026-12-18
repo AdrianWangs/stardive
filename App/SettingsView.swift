@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var session: SessionController
+    @State private var showingCountdownWarning = false
 
     var body: some View {
         NavigationStack {
@@ -21,6 +23,36 @@ struct SettingsView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
+
+                Section {
+                    Toggle("Skip action countdowns", isOn: Binding(
+                        get: { session.skipActionCountdowns },
+                        set: { skip in
+                            if skip { showingCountdownWarning = true }
+                            else { session.skipActionCountdowns = false }
+                        }
+                    ))
+                    .accessibilityIdentifier("skip-action-countdowns")
+                    .alert("Skip action countdowns?", isPresented: $showingCountdownWarning) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Skip Countdowns", role: .destructive) {
+                            session.skipActionCountdowns = true
+                        }
+                    } message: {
+                        Text("Stardive can send messages, post, make payments, or delete items immediately, even if it misunderstands you. You won’t have time to cancel. This stays on until you turn it off.")
+                    }
+                } header: {
+                    Text("Safety")
+                } footer: {
+                    Text(session.skipActionCountdowns
+                         ? "Actions run without a countdown. Turn this off to restore the time to cancel."
+                         : "By default, Stardive gives you three seconds to cancel actions it identifies as risky.")
+                }
+
+                Section("Diagnostics") {
+                    NavigationLink("Recent taps") { RecentTapsView() }
+                        .accessibilityIdentifier("recent-taps")
+                }
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -30,6 +62,33 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+private struct RecentTapsView: View {
+    @EnvironmentObject private var session: SessionController
+    @State private var taps: [String] = []
+
+    var body: some View {
+        List {
+            if taps.isEmpty {
+                Text("No recent taps").foregroundStyle(.secondary)
+            } else {
+                Section {
+                    ForEach(taps.indices, id: \.self) { index in
+                        Text(taps[index]).monospacedDigit()
+                    }
+                } footer: {
+                    Text("Newest first. Each attempted tap shows the target, screen coordinates and age of the screen used to choose it. Up to 20 entries stay in memory until the app quits.")
+                }
+                Button("Clear tap history", role: .destructive) {
+                    session.clearTaps()
+                    taps = []
+                }
+            }
+        }
+        .navigationTitle("Recent taps")
+        .onAppear { taps = session.recentTaps }
     }
 }
 

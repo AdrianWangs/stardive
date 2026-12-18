@@ -116,8 +116,13 @@ enum PageSource {
     private static func frame(_ text: Substring) -> Frame? {
         guard text.hasPrefix("{{"), text.hasSuffix("}}") else { return nil }
         let pairs = text.dropFirst(2).dropLast(2).components(separatedBy: "}, {")
-        let numbers = pairs.flatMap { $0.components(separatedBy: ", ") }.compactMap(Double.init)
-        guard pairs.count == 2, numbers.count == 4 else { return nil }
-        return Frame(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        guard pairs.count == 2 else { return nil }
+        let origin = pairs[0].components(separatedBy: ", ")
+        let size = pairs[1].components(separatedBy: ", ")
+        guard origin.count == 2, size.count == 2,
+              let x = Double(origin[0]), let y = Double(origin[1]),
+              let width = Double(size[0]), let height = Double(size[1]),
+              x.isFinite, y.isFinite, width.isFinite, height.isFinite else { return nil }
+        return Frame(x: x, y: y, width: width, height: height)
     }
 }

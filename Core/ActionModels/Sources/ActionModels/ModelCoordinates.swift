@@ -19,7 +19,12 @@ public enum ModelCoordinates: Sendable, Equatable {
     /// `action` with a point tap written in this space converted to screen points.
     func toScreen(_ action: Action, width: Double, height: Double) -> Action {
         guard case .tapPoint(let x, let y) = action, self == .normalized1000 else { return action }
-        return .tapPoint(x: (x * width / 1000).rounded(), y: (y * height / 1000).rounded())
+        // Keep out-of-range coordinates off screen so the loop rejects them instead of tapping an edge.
+        func points(_ value: Double, extent: Double) -> Double {
+            let scaled = value * extent / 1000
+            return (0...1000).contains(value) ? scaled.rounded() : scaled
+        }
+        return .tapPoint(x: points(x, extent: width), y: points(y, extent: height))
     }
 
     /// `action` with a point tap in screen points converted to this space.

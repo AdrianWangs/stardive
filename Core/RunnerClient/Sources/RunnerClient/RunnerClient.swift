@@ -14,7 +14,7 @@ public actor RunnerClient {
     private let baseURL: URL?
     private let session: URLSession
     private var nextRequestID = 1
-    /// The screen size device_info reported, used when a tree lacks its Application root.
+    /// Latest screen size, used when a tree lacks its Application root.
     private var reportedScreen: Frame?
     /// Set once the runner has said it has no `tap_points`: an iCTRL build without Stardive's
     /// addition (vendor/VENDORED.md). Taps then go through its own, slower `tap`.
@@ -75,11 +75,12 @@ public actor RunnerClient {
                                        baseURL: baseURL, address: address, timeout: timeout)
     }
 
-    /// The screen in points: the Application root's frame from the tree, else device_info's point
-    /// size, asked once.
+    /// The application frame in points, falling back to the last size or device_info.
     func screen(root: PageNode?) async throws -> Frame {
         if let root, root.frame.width > 0, root.frame.height > 0 {
-            return Frame(x: 0, y: 0, width: root.frame.width, height: root.frame.height)
+            let screen = Frame(x: 0, y: 0, width: root.frame.width, height: root.frame.height)
+            reportedScreen = screen
+            return screen
         }
         if let reportedScreen { return reportedScreen }
         let info = try await call("device_info")

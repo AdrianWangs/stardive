@@ -32,7 +32,7 @@ final class FakeRunnerTests: XCTestCase {
         let expected: [FakeRunner.Call] = [
             .init("tap_points", tapPoints([64, 702])),
             .init("tap_points", tapPoints([10.5, 20])),
-            .init("type", ["text": "pizza", "settle": false]),
+            .init("type", ["text": "pizza", "check_existing": false, "settle": false]),
             .init("type", ["text": "", "submit": true, "settle": false]),
             .init("page", ["direction": "down", "settle": false]),
             .init("page", ["direction": "up", "settle": false]),
@@ -144,6 +144,110 @@ final class FakeRunnerTests: XCTestCase {
 
     // MARK: - observe
 
+    func testLongFeedFallbackRecoversNamedControlsFromOneShallowRead() async throws {
+        let runner = try await FakeRunner { call in
+            guard call.method == "page_source" else {
+                return .result(["point_width": 440, "point_height": 956])
+            }
+            if call.params["max_depth"] == nil {
+                return .result(["source": "", "bundle_id": "social", "tree_growth": true, "ocr_count": 12])
+            }
+            return .result(["source": "Application, {{0, 0}, {440, 956}}\n  Button, label: 'Compose post', {{375, 808}, {56, 56}}",
+                            "bundle_id": "social"])
+        }
+        defer { runner.stop() }
+        let seen = try await runner.client().observe(includeImage: false)
+        XCTAssertEqual(seen.elements.first?.label, "Compose post")
+        XCTAssertEqual(runner.calls.map(\.method), ["page_source", "page_source"])
+        XCTAssertGreaterThan(runner.calls.last?.params["max_children"]?.doubleValue ?? 0, 200)
+        XCTAssertLessThanOrEqual(runner.calls.last?.params["max_depth"]?.doubleValue ?? 100, 20)
+    }
+
+    func testLongFeedRecoveryRejectsAChangedApp() async throws {
+        let runner = try await FakeRunner { call in
+            if call.params["max_depth"] == nil {
+                return .result(["source": "", "bundle_id": "social", "tree_growth": true])
+            }
+            return .result(["source": "Application, {{0, 0}, {440, 956}}", "bundle_id": "other"])
+        }
+        defer { runner.stop() }
+        await assertThrows(RunnerError.invalidResponse("The app changed while reading controls.")) {
+            _ = try await runner.client().observe(includeImage: false)
+        }
+        XCTAssertEqual(runner.calls.map(\.method), ["page_source", "page_source"])
+    }
+
+    func testNoSecondReadForAXTimeoutOrAlreadyVisibleFeed() async throws {
+        for response: [String: JSONValue] in [
+            ["source": "", "bundle_id": "social", "ax_unresponsive": true],
+            ["source": "Application, {{0, 0}, {440, 956}}", "bundle_id": "social", "tree_growth": true],
+        ] {
+            let runner = try await FakeRunner { call in
+                call.method == "page_source" ? .result(response) : .result(["point_width": 440, "point_height": 956])
+            }
+            defer { runner.stop() }
+            _ = try await runner.client().observe(includeImage: false)
+            XCTAssertEqual(runner.calls.filter { $0.method == "page_source" }.count, 1)
+        }
+    }
+
+    func testPhotoPickerUsesScreenPointsForBothObservationAndTaps() async throws {
+        let source = """
+        Application, label: 'X', {{0, 0}, {440, 956}}
+          Other, id: 'TUINativePhotoPicker', {{0, 62}, {440, 894}}
+            Other, {{0, 62}, {440, 894}}
+              Other, {{0, 0}, {440, 894}}
+                Other, {{0, 0}, {440, 894}}
+                  ScrollView, {{0, 0}, {440, 894}}
+                    Image, label: 'Photo', {{0, 115}, {145, 145}}
+                  NavigationBar, id: 'Photos', {{0, 20}, {440, 96}}
+                    Button, label: 'Done', id: 'Add', {{380, 58}, {36, 36}}
+                Toolbar, {{0, 0}, {440, 894}}
+                  Button, label: 'Search', {{369, 823}, {38, 38}}
+          Button, label: 'Outside', {{10, 10}, {40, 40}}
+        """
+        let runner = try await FakeRunner { call in
+            call.method == "page_source" ? .result(["source": .string(source)]) : .result([:])
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        let seen = try await client.observe(includeImage: false)
+        XCTAssertEqual(seen.elements.map(\.label), ["Photo", "Done", "Search", "Outside"])
+        XCTAssertEqual(seen.elements.map(\.centerY), [249.5, 138, 904, 30])
+        try await client.perform(.tap(element: 2), decidedFrom: seen)
+        try await client.perform(taps: [.tap(element: 3), .tapPoint(x: 398, y: 138)], decidedFrom: seen)
+        XCTAssertEqual(runner.calls, [
+            .init("page_source", ["visible_only": true]),
+            .init("tap_points", tapPoints([398, 138])),
+            .init("tap_points", tapPoints([388, 904], [398, 138])),
+        ])
+    }
+
+    func testRootlessObservationAfterRotationUsesLatestScreenSize() async throws {
+        let runner = try await FakeRunner { _ in .result(["point_width": 440, "point_height": 956]) }
+        defer { runner.stop() }
+        let client = runner.client()
+        _ = try await client.screen(root: nil)
+        let root = PageSource.parse("Application, {{0, 0}, {956, 440}}").first
+        _ = try await client.screen(root: root)
+        let fallback = try await client.screen(root: nil)
+        XCTAssertEqual(fallback, Frame(x: 0, y: 0, width: 956, height: 440))
+    }
+
+    func testMismatchedRunnerAndTreeSizesCannotGuideATap() async throws {
+        let runner = try await FakeRunner { call in
+            switch call.method {
+            case "page_source": .result(["source": "Application, {{0, 0}, {956, 440}}"])
+            case "screenshot": .result(["data": "AQID", "point_width": 440, "point_height": 956])
+            default: .rpcError(code: -32601, message: "Unexpected call")
+            }
+        }
+        defer { runner.stop() }
+        await assertThrows(RunnerError.invalidResponse("Screen and runner dimensions disagree. Return to the previous orientation or restart iCTRL.")) {
+            _ = try await runner.client().observe(includeImage: true)
+        }
+    }
+
     func testObserveReadsTheTreeAndTheImageTogether() async throws {
         let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3])
         let source = """
@@ -157,7 +261,8 @@ final class FakeRunnerTests: XCTestCase {
             case "page_source":
                 .result(["source": .string(source), "bundle_id": "com.apple.mobilenotes", "keyboard": ["visible": true]])
             case "screenshot":
-                .result(["data": .string(jpeg.base64EncodedString()), "format": "jpeg"])
+                .result(["data": .string(jpeg.base64EncodedString()), "format": "jpeg",
+                         "point_width": 440, "point_height": 956, "device_scale": 3])
             default:
                 .rpcError(code: -32601, message: "Method not found")
             }

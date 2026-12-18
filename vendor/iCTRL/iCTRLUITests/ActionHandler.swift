@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `tap_points` method.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` and `type.check_existing`.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import XCTest
@@ -2230,10 +2230,10 @@ class ActionHandler {
         // Hit for real here — searching "椰子汁" in a box still holding "黄桃"
         // searched for "黄桃椰子汁". So read the field first and say what happened.
         //
-        // Read-only and cheap: the same snapshot lookup clearFocusedField() does,
-        // skipped entirely when clear:true (the field is about to be emptied).
+        // Stardive addition: callers that don't use append_warning can skip this
+        // full-tree focus query. In some composers it stalls the app's main thread.
         var preexisting = ""
-        if !clearFirst, !text.isEmpty {
+        if cmd.checkExisting, !clearFirst, !text.isEmpty {
             preexisting = focusedFieldValue() ?? ""
         }
 

@@ -132,6 +132,7 @@ final class LateWakingClock: AgentClock, @unchecked Sendable {
 /// A phone that shows scripted screens and records what was done to it.
 final class FakePhone: PhoneControl, @unchecked Sendable {
     private let lock = NSLock()
+    private let captureClock: (any AgentClock)?
     private var current: Observation
     private var queuedElements: [[ScreenElement]] = []
     private var reaction: (@Sendable (Action) -> Observation?)?
@@ -156,8 +157,9 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
     /// The taps of each `perform(taps:)` request.
     let sentTogether = Log<[Action]>()
 
-    init(screen: Observation) {
+    init(screen: Observation, captureClock: (any AgentClock)? = nil) {
         current = screen
+        self.captureClock = captureClock
     }
 
     var screen: Observation {
@@ -220,6 +222,7 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
     }
 
     func observe(includeImage: Bool) async throws -> Observation {
+        let capturedAt = captureClock?.now()
         beginRequest()
         defer { endRequest() }
         looks.append(includeImage)
@@ -230,6 +233,7 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
         }
         if let failure { throw FakeFailure(failure) }
         var observation = screen
+        if let capturedAt { observation.capturedAt = capturedAt }
         if let elements { observation.elements = elements }
         observation.jpeg = includeImage ? Data([0xFF, 0xD8]) : nil
         return observation
@@ -357,8 +361,8 @@ final class Harness: @unchecked Sendable {
         loopClock: (any AgentClock)? = nil,
         configure: (inout AgentLoopConfig) -> Void = { _ in }
     ) {
-        phone = FakePhone(screen: screen)
         clock = TestClock(manual: manualClock)
+        phone = FakePhone(screen: screen, captureClock: loopClock ?? clock)
         // Tests of starting early turn it on; every other test speaks in whole utterances.
         var config = AgentLoopConfig(settling: settling, startsWhileSpeaking: false)
         // Tests of sending taps together turn it on; every other test follows a reply action by

@@ -7,7 +7,8 @@ public struct AgentLoopConfig: Sendable {
     /// Model calls one task may make before it is stopped with an error. A task always makes
     /// its first call.
     public var maxModelCalls: Int
-    /// Length of the cancellable countdown before a risky action, in whole seconds.
+    /// Length of the cancellable countdown in whole seconds. Zero skips the countdown
+    /// but risky actions still wait for the end of the sentence.
     public var confirmationSeconds: Int
     /// How long "Done", an error, "Stopped" or "Cancelled" stays up before the status returns
     /// to listening.

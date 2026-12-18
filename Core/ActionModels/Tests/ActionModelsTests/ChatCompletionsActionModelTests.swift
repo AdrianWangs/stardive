@@ -38,6 +38,47 @@ final class ChatCompletionsActionModelTests: XCTestCase {
 
     // MARK: - Request
 
+    func testRecommendedUsesMeasuredRoutesAndLeavesEffortUnset() throws {
+        for (preset, order) in [
+            (ActionPreset.deepSeek, ["modal/fast", "fireworks/ultrafast", "particle-ai/us/fast"]),
+            (.terra, ["openai/fast", "openai"])
+        ] {
+            let model = ChatCompletionsActionModel.openRouterModel(id: preset.rawValue, apiKey: key, routing: .recommended)
+            let json = try body(of: model.makeURLRequest(for: .init(instruction: "Open Calculator", observation: screen)))
+            let provider = try XCTUnwrap(json["provider"] as? [String: Any])
+            XCTAssertEqual(provider["order"] as? [String], order)
+            XCTAssertEqual(provider["allow_fallbacks"] as? Bool, false)
+            XCTAssertNil(provider["sort"])
+            XCTAssertNil(json["reasoning"])
+            XCTAssertNil(json["service_tier"])
+        }
+        let other = ChatCompletionsActionModel.openRouterModel(id: "example/vision", apiKey: key, routing: .recommended)
+        XCTAssertEqual(other.configuration.extraBody["provider"], ["sort": "latency", "allow_fallbacks": true])
+    }
+
+    func testUltraFastAndExplicitEndpointAreMutuallyExclusive() throws {
+        let request = ModelRequest(instruction: "Open Calculator", observation: screen)
+        let model = ChatCompletionsActionModel.openRouterModel(
+            id: ActionPreset.deepSeek.rawValue, apiKey: key, routing: .ultrafast, effort: "low")
+        let json = try body(of: model.makeURLRequest(for: request))
+        XCTAssertEqual(json["service_tier"] as? String, "ultrafast")
+        XCTAssertEqual(json["reasoning"] as? [String: String], ["effort": "low"])
+        let provider = try XCTUnwrap(json["provider"] as? [String: Any])
+        XCTAssertEqual(provider["sort"] as? String, "latency")
+        XCTAssertEqual(provider["allow_fallbacks"] as? Bool, true)
+        XCTAssertNil(provider["order"])
+
+        let pinned = ChatCompletionsActionModel.openRouterModel(
+            id: ActionPreset.deepSeek.rawValue, apiKey: key, routing: .ultrafast, effort: "none", providerTag: "modal/fast")
+        let pinnedJSON = try body(of: pinned.makeURLRequest(for: request))
+        XCTAssertNil(pinnedJSON["service_tier"])
+        XCTAssertEqual(pinnedJSON["reasoning"] as? [String: String], ["effort": "none"])
+        let route = try XCTUnwrap(pinnedJSON["provider"] as? [String: Any])
+        XCTAssertEqual(route["order"] as? [String], ["modal/fast"])
+        XCTAssertEqual(route["allow_fallbacks"] as? Bool, false)
+        XCTAssertNil(route["sort"])
+    }
+
     func testCatalogAndRecommendedModelsRouteBySelectedPreference() throws {
         for id in ActionPreset.allCases.map(\.rawValue) + ["example/vision"] {
             for (routing, sort) in [(OpenRouterRouting.latency, "latency"), (.throughput, "throughput"), (.price, "price")] {
@@ -146,6 +187,19 @@ final class ChatCompletionsActionModelTests: XCTestCase {
         Screen: 440x956 points
         Elements: none
         """)
+    }
+
+    func testButtonHintsKeepNumberAndPositionAndDistinguishComposeFromAdd() {
+        let observation = Observation(jpeg: nil, width: 440, height: 956, elements: [
+            ScreenElement(index: 1, kind: "Button", label: "add", x: 396, y: 116, width: 44, height: 44),
+            ScreenElement(index: 2, kind: "Button", label: "Compose post", identifier: "ComposeButton",
+                          x: 375, y: 808, width: 56, height: 56),
+        ])
+        let text = ActionPrompt.userText(for: ModelRequest(instruction: "Create a new post", observation: observation))
+        XCTAssertTrue(text.contains(#"1 Button "add" at 418,138 [top right]"#))
+        XCTAssertTrue(text.contains(#"2 Button "Compose post" at 403,836 [bottom right]"#))
+        XCTAssertTrue(text.contains("ComposeButton"))
+        XCTAssertTrue(ActionPrompt.system().contains("Compose post"))
     }
 
     func testNormalizedCoordinatesInThePrompt() {
@@ -259,6 +313,16 @@ final class ChatCompletionsActionModelTests: XCTestCase {
         XCTAssertEqual(normalized.fromScreen(.tapPoint(x: 376, y: 870), width: 440, height: 956), .tapPoint(x: 855, y: 910))
         XCTAssertEqual(normalized.toScreen(.tap(element: 3), width: 440, height: 956), .tap(element: 3))
         XCTAssertEqual(ModelCoordinates.points.toScreen(.tapPoint(x: 855, y: 910), width: 440, height: 956), .tapPoint(x: 855, y: 910))
+    }
+
+    func testNormalizedOutOfRangeTapsAreNotRoundedBackOntoScreen() {
+        let normalized = ModelCoordinates.normalized1000
+        let action = normalized.toScreen(.tapPoint(x: 1001, y: -0.1), width: 440, height: 956)
+        guard case .tapPoint(let x, let y) = action else { return XCTFail("Expected a point tap") }
+        XCTAssertGreaterThan(x, 440)
+        XCTAssertLessThan(y, 0)
+        XCTAssertEqual(normalized.toScreen(.tapPoint(x: 905, y: 144), width: 440, height: 956),
+                       .tapPoint(x: 398, y: 138))
     }
 
     private func failure(of model: ChatCompletionsActionModel) async -> Error? {

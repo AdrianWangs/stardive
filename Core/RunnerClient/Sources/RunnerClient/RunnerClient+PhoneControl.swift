@@ -9,15 +9,32 @@ extension RunnerClient: PhoneControl {
     public func observe(includeImage: Bool) async throws -> Observation {
         let sentAt = Date()
         async let page = call("page_source", ["visible_only": true])
-        let jpeg = includeImage ? try await screenshot() : nil
-        let tree = try await page
+        let image = includeImage ? try await screenshot() : nil
+        var tree = try await page
+        // After a long feed, iCTRL can suppress the whole tree for a minute, even
+        // after navigating away. A cap above 200 opts out; bound depth instead.
+        if tree["tree_growth"]?.boolValue == true, tree["source"]?.stringValue == "",
+           let app = tree["bundle_id"]?.stringValue, !app.isEmpty {
+            try Task.checkCancellation()
+            let controls = try await call("page_source", ["visible_only": true, "max_children": 201, "max_depth": 18])
+            guard controls["bundle_id"]?.stringValue == app else {
+                throw RunnerError.invalidResponse("The app changed while reading controls.")
+            }
+            tree = controls
+        }
         guard let source = tree["source"]?.stringValue else {
             throw RunnerError.invalidResponse("page_source returned no tree text")
         }
         let nodes = PageSource.parse(source)
         let screen = try await screen(root: nodes.first { $0.kind == "Application" })
+        // iCTRL uses the same cached dimensions to resize screenshots and validate taps.
+        // After rotation those can disagree with the live accessibility tree.
+        if let width = image?.width, let height = image?.height,
+           width != screen.width || height != screen.height {
+            throw RunnerError.invalidResponse("Screen and runner dimensions disagree. Return to the previous orientation or restart iCTRL.")
+        }
         return Observation(
-            jpeg: jpeg, width: screen.width, height: screen.height,
+            jpeg: image?.jpeg, width: screen.width, height: screen.height,
             elements: ElementList.elements(from: nodes, screen: screen),
             appBundleID: tree["bundle_id"]?.stringValue ?? "",
             keyboardVisible: tree["keyboard"]?["visible"]?.boolValue ?? nodes.contains { $0.kind == "Keyboard" },
@@ -46,7 +63,8 @@ extension RunnerClient: PhoneControl {
         case .tap, .tapPoint:
             try await tap([try point(of: action, in: observation)])
         case .type(let text):
-            _ = try await call("type", ["text": .string(text), "settle": false])
+            // The optional append warning needs a full accessibility query that can hang the composer.
+            _ = try await call("type", ["text": .string(text), "check_existing": false, "settle": false])
         case .enter:
             _ = try await call("type", ["text": "", "submit": true, "settle": false])
         case .swipe(let direction):
@@ -73,12 +91,12 @@ extension RunnerClient: PhoneControl {
         return UInt64(min(seconds, 86_400) * 1_000_000_000)
     }
 
-    private func screenshot() async throws -> Data {
+    private func screenshot() async throws -> (jpeg: Data, width: Double?, height: Double?) {
         let shot = try await call("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.5])
         guard let encoded = shot["data"]?.stringValue, let jpeg = Data(base64Encoded: encoded) else {
             throw RunnerError.invalidResponse("screenshot returned no base64 image data")
         }
-        return jpeg
+        return (jpeg, shot["point_width"]?.doubleValue, shot["point_height"]?.doubleValue)
     }
 
     /// Sends all the taps in one `tap_points` call, in order.

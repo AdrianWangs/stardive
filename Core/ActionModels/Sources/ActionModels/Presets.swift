@@ -1,7 +1,7 @@
 import Foundation
 
 public enum OpenRouterRouting: String, CaseIterable, Sendable {
-    case latency, throughput, price
+    case recommended, ultrafast, latency, throughput, price
 }
 
 public enum ActionPreset: String, CaseIterable, Sendable {
@@ -68,7 +68,8 @@ extension ChatCompletionsActionModel {
     }
 
     public static func openRouterModel(
-        id: String, apiKey: String, routing: OpenRouterRouting? = nil
+        id: String, apiKey: String, routing: OpenRouterRouting? = nil,
+        effort: String? = nil, providerTag: String? = nil
     ) -> ChatCompletionsActionModel {
         var config = Configuration(
             endpoint: openRouter, apiKey: apiKey, model: id,
@@ -95,9 +96,22 @@ extension ChatCompletionsActionModel {
         case nil:
             if id.hasPrefix("google/gemini-") { config.coordinates = .normalized1000 }
         }
-        // An explicit provider order would override the user's endpoint preference.
-        if let routing {
-            config.extraBody["provider"] = ["sort": .string(routing.rawValue), "allow_fallbacks": true]
+        // OpenRouter's explicit order supersedes sorting, so never send both.
+        if let providerTag {
+            config.extraBody["provider"] = ["order": [.string(providerTag)], "allow_fallbacks": false]
+        } else if let routing, routing != .recommended || config.extraBody["provider"] == nil {
+            let sort: String
+            switch routing {
+            case .ultrafast:
+                config.extraBody["service_tier"] = "ultrafast"
+                sort = "latency"
+            case .recommended, .latency: sort = "latency"
+            case .throughput, .price: sort = routing.rawValue
+            }
+            config.extraBody["provider"] = ["sort": .string(sort), "allow_fallbacks": true]
+        }
+        if let effort {
+            config.extraBody["reasoning"] = ["effort": .string(effort)]
         }
         return ChatCompletionsActionModel(config)
     }

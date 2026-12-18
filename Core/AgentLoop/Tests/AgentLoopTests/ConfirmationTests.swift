@@ -102,6 +102,26 @@ final class ConfirmationTests: XCTestCase {
         XCTAssertEqual(h.statuses.values.compactMap(\.countdown), [2, 1])
     }
 
+    func testZeroSecondsSkipsBothRiskGateAndModelCountdowns() async throws {
+        let send = try XCTUnwrap(Screens.compose.element(2))
+        let actions: [Action] = [.tap(element: 2), .tapPoint(x: send.centerX, y: send.centerY), .enter]
+        for action in actions {
+            let h = Harness(screen: Screens.compose) { $0.confirmationSeconds = 0 }
+            h.model.reply(action, .done(summary: "Sent"))
+            await h.say("send it")
+            await h.backToListening()
+            XCTAssertEqual(h.phone.performed.values, [action])
+            XCTAssertFalse(h.statuses.values.contains { $0.phase == .confirming })
+        }
+
+        let h = Harness(screen: Screens.compose) { $0.confirmationSeconds = 0 }
+        h.model.reply(.confirm(what: "Discard draft"), .tap(element: 3), .done(summary: "Closed"))
+        await h.say("discard it")
+        await h.backToListening()
+        XCTAssertEqual(h.phone.performed.values, [.tap(element: 3)])
+        XCTAssertFalse(h.statuses.values.contains { $0.phase == .confirming })
+    }
+
     // MARK: Cancelling
 
     /// A loop paused two seconds before tapping Send, on a clock the test moves by hand.

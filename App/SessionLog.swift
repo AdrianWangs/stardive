@@ -7,6 +7,7 @@ import StardiveProtocol
 final class SessionLog: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
+    private var taps: [String] = []
     private let limit = 400
     private let started = Date()
 
@@ -21,6 +22,41 @@ final class SessionLog: @unchecked Sendable {
     var recent: [String] {
         lock.lock(); defer { lock.unlock() }
         return lines
+    }
+
+    var recentTaps: [String] {
+        lock.withLock { Array(taps.reversed()) }
+    }
+
+    func clearTaps() {
+        lock.withLock { taps.removeAll() }
+    }
+
+    /// Keep this separate from the debug log: that log can contain transcripts and typed text.
+    func recordTap(_ action: Action, on screen: Observation) {
+        let x: Double, y: Double, target: String
+        switch action {
+        case .tap(let index):
+            guard let element = screen.element(index), element.kind != "Key" else { return }
+            x = element.centerX
+            y = element.centerY
+            let names = ["compose post", "new post", "add", "post", "send", "cancel", "done", "back", "search"]
+            let name = names.contains(element.label.lowercased()) ? element.label : element.kind
+            target = "\(name) #\(index)"
+        case .tapPoint(let px, let py):
+            guard !screen.keyboardVisible, !screen.elements.contains(where: { $0.kind == "Key" }) else { return }
+            x = px
+            y = py
+            target = "Point"
+        default:
+            return
+        }
+        let age = max(0, Date().timeIntervalSince(screen.capturedAt))
+        let line = String(format: "%@  ·  %.0f, %.0f  ·  %.1f s old", target, x, y, age)
+        lock.withLock {
+            taps.append(line)
+            if taps.count > 20 { taps.removeFirst() }
+        }
     }
 }
 
@@ -76,10 +112,12 @@ struct LoggedPhone: PhoneControl {
     }
 
     func perform(_ action: Action, decidedFrom observation: Observation) async throws {
+        log.recordTap(action, on: observation)
         try await timed({ ActionLine.format(action) }) { try await phone.perform(action, decidedFrom: observation) }
     }
 
     func perform(taps: [Action], decidedFrom observation: Observation) async throws {
+        for tap in taps { log.recordTap(tap, on: observation) }
         try await timed({ "\(taps.count) taps together" }) { try await phone.perform(taps: taps, decidedFrom: observation) }
     }
 

@@ -29,14 +29,14 @@ final class SessionController: ObservableObject {
     static let shared = SessionController()
 
     let actionCatalog = ActionCatalog()
-    @Published var routing = OpenRouterRouting(rawValue: UserDefaults.standard.string(forKey: "actionRouting") ?? "") ?? .latency {
-        didSet { UserDefaults.standard.set(routing.rawValue, forKey: "actionRouting") }
-    }
     @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(actionChoice.rawValue, forKey: "actionModel") }
     }
     @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
+    }
+    @Published var skipActionCountdowns = UserDefaults.standard.bool(forKey: "skipActionCountdowns") {
+        didSet { UserDefaults.standard.set(skipActionCountdowns, forKey: "skipActionCountdowns") }
     }
     @Published private(set) var isStarting = false
     @Published private(set) var isStopping = false
@@ -107,7 +107,9 @@ final class SessionController: ObservableObject {
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
-            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model)
+            var config = AgentLoopConfig()
+            if skipActionCountdowns { config.confirmationSeconds = 0 }
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
             modelName = model.name
             if listening {
@@ -230,12 +232,9 @@ final class SessionController: ObservableObject {
         let primary: (any ActionModel)?
         let secondary: (any ActionModel)?
         if let openRouter = SecretStore.get(.openrouter) {
-            func routed(_ id: String) -> LoggedActionModel {
-                logged(.openRouterModel(id: id, apiKey: openRouter, routing: routing))
-            }
-            let id = actionChoice == .automatic ? ActionPreset.deepSeek.rawValue : actionChoice.rawValue
-            primary = RetryingActionModel(routed(id))
-            secondary = actionChoice == .automatic ? routed(ActionPreset.terra.rawValue) : nil
+            let models = actionCatalog.actionModels(for: actionChoice, apiKey: openRouter)
+            primary = RetryingActionModel(logged(models.primary))
+            secondary = models.fallback.map(logged)
         } else {
             guard actionChoice == .automatic else { throw Failure.missingKey("OpenRouter") }
             primary = SecretStore.get(.cerebras).map { RetryingActionModel(logged(.inkling(apiKey: $0))) }
@@ -417,6 +416,10 @@ final class SessionController: ObservableObject {
     }
 
     // MARK: - Status
+
+    var recentTaps: [String] { log.recentTaps }
+
+    func clearTaps() { log.clearTaps() }
 
     /// A snapshot for the debug server and for tests.
     func status() -> [String: Any] {

@@ -1,3 +1,6 @@
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `check_existing` typing option.
+// Every change to this file is described in vendor/VENDORED.md.
+
 import Foundation
 
 struct ActionCommand {
@@ -26,6 +29,7 @@ struct ActionCommand {
     var submit: Bool?
     var via: String?
     var clear: Bool?
+    let checkExisting: Bool
     var country: String?
     var url: String?
     // page_source scoping
@@ -75,6 +79,7 @@ struct ActionCommand {
         self.submit = params?["submit"]?.boolValue
         self.via = params?["via"]?.stringValue
         self.clear = params?["clear"]?.boolValue
+        self.checkExisting = params?["check_existing"]?.boolValue ?? true
         self.format = params?["format"]?.stringValue
         self.quality = params?["quality"]?.doubleValue
         self.country = params?["country"]?.stringValue

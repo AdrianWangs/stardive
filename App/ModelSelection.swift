@@ -11,12 +11,13 @@ extension ActionPreset {
         case .opus: "Claude Opus 5.5"
         }
     }
-
 }
 
 extension OpenRouterRouting {
     var title: String {
         switch self {
+        case .recommended: "Recommended"
+        case .ultrafast: "Ultra Fast"
         case .latency: "Fastest response"
         case .throughput: "Fastest generation"
         case .price: "Cheapest"
@@ -27,6 +28,10 @@ extension OpenRouterRouting {
 enum ActionChoice: Equatable, RawRepresentable {
     case automatic
     case model(String)
+
+    var primaryID: String {
+        self == .automatic ? ActionPreset.deepSeek.rawValue : rawValue
+    }
 
     init?(rawValue: String) {
         switch rawValue {

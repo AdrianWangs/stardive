@@ -201,6 +201,20 @@ final class EarlyStartTests: XCTestCase {
         XCTAssertTrue(h.statuses.values.contains { $0.phase == .confirming })
     }
 
+    func testSkippingCountdownsStillWaitsForTheWholeSentence() async {
+        let h = harness(screen: Screens.compose) { $0.confirmationSeconds = 0 }
+        h.model.reply(.tap(element: 2), .done(summary: "Sent"))
+        await h.hear("send that message")
+        await eventually("the request") { h.model.requests.count == 1 }
+        await pause()
+        XCTAssertEqual(h.phone.started.values, [])
+
+        await h.say("send that message")
+        await h.backToListening()
+        XCTAssertEqual(h.phone.performed.values, [.tap(element: 2)])
+        XCTAssertFalse(h.statuses.values.contains { $0.phase == .confirming })
+    }
+
     func testALocalCommandNeverStartsEarly() async {
         let h = harness()
 

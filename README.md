@@ -51,7 +51,7 @@ Stardive is a voice agent that runs on your iPhone. Tell it what you want to do 
 - **Fast.** On an iPhone 15 Pro Max, the first action arrived 0.3 to 0.5 seconds after the model was asked.
 - **Acts as the answer streams.** The model replies in plain action lines that run as they arrive, and consecutive taps reach the phone in one request.
 - **Interruptible.** Speak to change course. Once transcribed, "stop", "home" and "scroll down" run without calling the action model.
-- **A countdown before anything risky.** Sending, posting, paying and deleting wait three seconds, with Cancel in the island.
+- **A countdown for risky actions.** By default, Stardive gives you three seconds to cancel when it detects a send, post, payment or deletion.
 - **Dynamic Island.** What it heard, what it's doing, and a Stop button.
 - **No Stardive account.** Your provider keys stay in the iPhone Keychain.
 
@@ -65,6 +65,8 @@ To skip compiling, download **both** files from the [latest release](https://git
 - [iCTRLUITests-Runner.ipa](https://github.com/DanielOu1208/stardive/releases/latest/download/iCTRLUITests-Runner.ipa) reads the screen and performs taps, typing and swipes.
 
 Verify the [checksums](https://github.com/DanielOu1208/stardive/releases/latest/download/SHA256SUMS), then **sign both IPAs with your own Apple account**. The [installation guide](https://github.com/DanielOu1208/stardive/releases/latest/download/INSTALL.md) uses a Mac with Xcode 27 to prepare an iPhone running iOS 27 or later. Windows and Linux setup hasn't been verified.
+
+**Upgrading from beta 1?** Update both apps and relaunch the runner. The typing fix requires the new runner even if the old one still connects.
 
 ### Build from source
 
@@ -137,7 +139,11 @@ Choose **Actions** and **Voice input** independently in Settings or on the main 
 
 The picker refreshes OpenRouter's public catalog when opened. Pull down to refresh manually. It shows chat models that accept text and screenshots and return text. Models outside **Recommended** may not follow Stardive's action format or tap accurately. Prices are base input and output rates in US dollars per million tokens, not quotes. Image fees and provider rates can differ. If the catalog is offline, Stardive keeps the last successful list.
 
-**Routing** tells OpenRouter which endpoint to prefer for the selected model: **Fastest response** (lowest latency, the default), **Fastest generation** (highest token throughput), or **Cheapest** (lowest price). OpenRouter can try other providers of the same model. Only Automatic switches models on failure.
+**Routing** defaults to **Recommended** unless you already chose a route. DeepSeek tries `modal/fast`, `fireworks/ultrafast`, then `particle-ai/us/fast`. Terra tries `openai/fast`, then `openai`. Other models prefer low latency. Fast tiers can cost more than the catalog's base price.
+
+You can instead choose **Ultra Fast** (ultrafast first, then priority and standard, sorted by latency within each tier), **Fastest response** (lowest latency), **Fastest generation** (highest token throughput), or **Cheapest**. A fast first token doesn't guarantee a fast first tap.
+
+**Provider** lists the selected model's OpenRouter endpoints and prices. Choose one to override routing for that model, or choose **Use routing preference** to reset it. **Reasoning** shows the effort levels the model advertises, with **Off** only when supported. Leave it at the model default to send no override. Lower effort can reduce delay but may affect accuracy. Automatic keeps its own settings for DeepSeek and never passes its provider or effort to the Terra fallback.
 
 | Voice input | When Stardive gets the words |
 |---|---|
@@ -151,6 +157,12 @@ After-pause models don't start early. A spoken “stop” must also be transcrib
 ## How it works
 
 The speech recognizer turns your voice into instructions. The loop reads the screen through the runner (a screenshot and a numbered list of what's on it), and a vision model answers with action lines such as `tap 12`, `type "hello"` or `open "Maps"`. The action presets live in [`Presets.swift`](Core/ActionModels/Sources/ActionModels/Presets.swift).
+
+For a simple request like “Open X and create a new post” or “Open the composer” while in X, Stardive looks for one **Compose post** button instead of guessing screen coordinates. If the target is unclear, it refreshes once. It respects your countdown setting, checks that the editor opened and stops there. It never taps **Post** for this request.
+
+Single taps and grouped taps use the same fast runner method. Stardive groups taps only while the layout can still be trusted, such as on a keypad. For screens at least two seconds old it rechecks the targets before tapping. If two nearby coordinate taps leave the controls unchanged outside a keyboard or keypad, Stardive stops before a third attempt.
+
+After stopping Talk, open **Settings → Diagnostics → Recent taps** to inspect up to 20 tap attempts, newest first. Each entry shows the target, coordinates and age of the screen Stardive used. This list stays in memory and can be cleared. A tap attempt is not proof that the app responded.
 
 | Folder | What's in it |
 |---|---|
@@ -167,6 +179,7 @@ Each package has its own tests, which run on the Mac without a phone: `cd Core/A
 ## Privacy and safety
 
 - **A model decides the taps.** It can do anything you can do by touching the phone, it makes mistakes, and text on screen can mislead it. The countdown is a check on control names, not a guarantee. Don't leave it unattended.
+- **Skip action countdowns** is off by default. In Settings → Safety, accepting the warning removes the cancellation window for all actions, including Return and actions flagged by the model. This applies to future Talk sessions until you turn it off. Stop still interrupts ongoing work, but it cannot undo an action.
 - **What leaves the phone:** the selected speech service receives your audio (Soniox, Apple when not on-device, or the transcription provider through OpenRouter). The action model receives the transcript, a screenshot and on-screen text. There is no Stardive server.
 - **The runner** gives full control of the phone to whoever holds a paired key. Approve only the pairing requests you started.
 
@@ -178,4 +191,4 @@ Each package has its own tests, which run on the Mac without a phone: `cd Core/A
 
 ## License
 
-Stardive's source code uses the [Apache License 2.0](LICENSE). Touch input and screen reading on the phone are provided by [iCTRL](https://github.com/OpenMinis/iCTRL) by OpenMinis, also Apache 2.0, included in `vendor/iCTRL` with one method added for fast grouped taps; see [`vendor/VENDORED.md`](vendor/VENDORED.md). Stardive isn't affiliated with or endorsed by OpenAI.
+Stardive's source code uses the [Apache License 2.0](LICENSE). Touch input and screen reading on the phone are provided by [iCTRL](https://github.com/OpenMinis/iCTRL) by OpenMinis, also Apache 2.0, included in `vendor/iCTRL` with changes for grouped taps and text entry; see [`vendor/VENDORED.md`](vendor/VENDORED.md). Stardive isn't affiliated with or endorsed by OpenAI.

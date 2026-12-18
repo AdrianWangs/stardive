@@ -23,14 +23,21 @@ enum ElementList {
     static func elements(from nodes: [PageNode], screen: Frame) -> [ScreenElement] {
         var listed: [ScreenElement] = []
         var ancestors: [Ancestor] = []
-        for node in nodes {
+        for (index, input) in nodes.enumerated() {
+            var node = input
             while let last = ancestors.last, last.depth >= node.depth { ancestors.removeLast() }
+            let sheet = ancestors.last?.sheet ?? localSheet(in: nodes, at: index, ancestors: ancestors, screen: screen)
+            if let sheet {
+                node.frame.x += sheet.x
+                node.frame.y += sheet.y
+            }
             let inKeyboard = node.kind == "Keyboard" || ancestors.last?.inKeyboard == true
-            var entry = Ancestor(depth: node.depth, frame: node.frame, inKeyboard: inKeyboard, listedLabel: nil)
+            var entry = Ancestor(depth: node.depth, kind: node.kind, frame: node.frame, sheet: sheet,
+                                 inKeyboard: inKeyboard, listedLabel: nil)
             defer { ancestors.append(entry) }
 
             guard !inKeyboard, listedKinds.contains(node.kind),
-                  let visible = node.frame.intersection(screen),
+                  let visible = node.frame.intersection(sheet ?? screen),
                   visible.width >= minimumVisibleSide, visible.height >= minimumVisibleSide else { continue }
             let label = displayLabel(node)
             guard !label.isEmpty || !node.identifier.isEmpty else { continue }
@@ -48,6 +55,38 @@ enum ElementList {
             entry.listedLabel = rawLabel
         }
         return addingUnlistedKeys(to: listed)
+    }
+
+    /// Embedded pickers can restart their coordinate system at (0, 0). Require both a
+    /// host-sized local root and a full-width navigation bar outside the host's screen
+    /// frame. A sheet alone isn't evidence: most descendants already use screen points.
+    private static func localSheet(in nodes: [PageNode], at index: Int, ancestors: [Ancestor], screen: Frame) -> Frame? {
+        let root = nodes[index]
+        guard root.kind == "Other", root.frame.x == 0, root.frame.y == 0,
+              let parent = ancestors.last else { return nil }
+        let host = parent.frame
+        guard parent.depth + 1 == root.depth, parent.kind == "Other" || parent.kind == "Sheet",
+              host.x > 0 || host.y > 0, host.intersection(screen) == host,
+              root.frame.width == host.width, root.frame.height == host.height,
+              !ancestors.contains(where: { isScrollingContainer($0.kind) }) else { return nil }
+
+        var scrollingDepth: Int?
+        for child in nodes[(index + 1)...] {
+            if child.depth <= root.depth { break }
+            if let scrollingDepth, child.depth > scrollingDepth { continue }
+            scrollingDepth = isScrollingContainer(child.kind) ? child.depth : nil
+            if child.kind == "NavigationBar" {
+                let bar = child.frame
+                guard bar.x == 0, bar.width == host.width, bar.height > 0,
+                      root.frame.contains(bar), !host.contains(bar) else { return nil }
+                return host
+            }
+        }
+        return nil
+    }
+
+    private static func isScrollingContainer(_ kind: String) -> Bool {
+        kind == "ScrollView" || kind == "Table" || kind == "CollectionView"
     }
 
     /// The label of a key the tree left out; see `addingUnlistedKeys(to:)`.
@@ -119,7 +158,9 @@ enum ElementList {
 
     private struct Ancestor {
         var depth: Int
+        var kind: String
         var frame: Frame
+        var sheet: Frame?
         var inKeyboard: Bool
         /// The element's label on one line when it was listed; nil when it was not.
         var listedLabel: String?
