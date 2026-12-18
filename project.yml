@@ -24,7 +24,6 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1"
 targets:
   Stardive:
     type: application
@@ -41,6 +40,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Stardive
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: Stardive listens for your spoken instructions while a session is running.
         NSSpeechRecognitionUsageDescription: Stardive turns your speech into instructions on this iPhone.
@@ -52,6 +53,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(STARDIVE_BUNDLE_PREFIX).stardive
+        TARGETED_DEVICE_FAMILY: "1"
   StardiveTests:
     type: bundle.unit-test
     platform: iOS
@@ -70,11 +72,14 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Stardive
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(STARDIVE_BUNDLE_PREFIX).stardive.widgets
+        TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: true
 schemes:
   Stardive:

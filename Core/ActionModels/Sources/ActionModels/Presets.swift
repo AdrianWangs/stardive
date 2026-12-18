@@ -1,5 +1,16 @@
 import Foundation
 
+public enum OpenRouterRouting: String, CaseIterable, Sendable {
+    case latency, throughput, price
+}
+
+public enum ActionPreset: String, CaseIterable, Sendable {
+    case deepSeek = "deepseek/deepseek-v4.1-flash-1214"
+    case terra = "openai/gpt-6.1-terra"
+    case gemini = "google/gemini-3.5-flash"
+    case opus = "anthropic/claude-opus-5.5"
+}
+
 extension ChatCompletionsActionModel {
     /// How long inkling-2-small reasons before it answers. Reasoning always stays on: with it
     /// off, the model leaked its thinking into the answer.
@@ -31,6 +42,14 @@ extension ChatCompletionsActionModel {
     /// The OpenRouter endpoint every OpenRouter preset posts to.
     private static let openRouter = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
 
+    public static func geminiFlash(apiKey: String) -> ChatCompletionsActionModel {
+        openRouterModel(id: ActionPreset.gemini.rawValue, apiKey: apiKey)
+    }
+
+    public static func opus(apiKey: String) -> ChatCompletionsActionModel {
+        openRouterModel(id: ActionPreset.opus.rawValue, apiKey: apiKey)
+    }
+
     /// DeepSeek V4.1 Flash (the December 14 build) through OpenRouter, the fast primary: about
     /// 0.3 to 0.5 s to its first action, with its default reasoning (some 30 tokens a look).
     ///
@@ -39,38 +58,48 @@ extension ChatCompletionsActionModel {
     /// routed to them: when all three fast tiers are down the request fails and the caller's
     /// fallback model answers.
     public static func deepSeekFlash(apiKey: String) -> ChatCompletionsActionModel {
-        ChatCompletionsActionModel(Configuration(
-            endpoint: openRouter,
-            apiKey: apiKey,
-            model: "deepseek/deepseek-v4.1-flash-1214",
-            name: "deepseek-v4.1-flash",
-            extraBody: [
-                "max_tokens": 2000,
-                "usage": ["include": true],
-                "provider": [
-                    "order": ["modal/fast", "fireworks/ultrafast", "particle-ai/us/fast"],
-                    "allow_fallbacks": false,
-                ],
-            ],
-            timeout: 8
-        ))
+        openRouterModel(id: ActionPreset.deepSeek.rawValue, apiKey: apiKey)
     }
 
     /// openai/gpt-6.1-terra on OpenAI's priority tier through OpenRouter: accurate, about 1.1 s
     /// to its first action. Falls back to OpenAI's ordinary tier when the priority one is down.
     public static func terraFast(apiKey: String) -> ChatCompletionsActionModel {
-        ChatCompletionsActionModel(Configuration(
-            endpoint: openRouter,
-            apiKey: apiKey,
-            model: "openai/gpt-6.1-terra",
-            name: "gpt-6.1-terra",
-            extraBody: [
-                "max_tokens": 2000,
-                "usage": ["include": true],
-                "provider": ["order": ["openai/fast", "openai"], "allow_fallbacks": false],
-            ],
-            timeout: 15
-        ))
+        openRouterModel(id: ActionPreset.terra.rawValue, apiKey: apiKey)
+    }
+
+    public static func openRouterModel(
+        id: String, apiKey: String, routing: OpenRouterRouting? = nil
+    ) -> ChatCompletionsActionModel {
+        var config = Configuration(
+            endpoint: openRouter, apiKey: apiKey, model: id,
+            extraBody: ["max_tokens": 2000, "usage": ["include": true]]
+        )
+        switch ActionPreset(rawValue: id) {
+        case .deepSeek:
+            config.name = "deepseek-v4.1-flash"
+            config.timeout = 8
+            config.extraBody["provider"] = [
+                "order": ["modal/fast", "fireworks/ultrafast", "particle-ai/us/fast"],
+                "allow_fallbacks": false
+            ]
+        case .terra:
+            config.name = "gpt-6.1-terra"
+            config.timeout = 15
+            config.extraBody["provider"] = ["order": ["openai/fast", "openai"], "allow_fallbacks": false]
+        case .gemini:
+            config.name = "gemini-3.5-flash"
+            config.timeout = 15
+            config.coordinates = .normalized1000
+        case .opus:
+            config.name = "claude-opus-5.5"
+        case nil:
+            if id.hasPrefix("google/gemini-") { config.coordinates = .normalized1000 }
+        }
+        // An explicit provider order would override the user's endpoint preference.
+        if let routing {
+            config.extraBody["provider"] = ["sort": .string(routing.rawValue), "allow_fallbacks": true]
+        }
+        return ChatCompletionsActionModel(config)
     }
 
     /// openai/gpt-6.1-terra on GMI Cloud: accurate, but takes about 3 to 5 seconds. Used only

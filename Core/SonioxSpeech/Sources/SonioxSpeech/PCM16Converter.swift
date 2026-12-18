@@ -22,6 +22,8 @@ public struct PCM16Converter: Sendable {
     private let halfWidth: Int
     /// The filter, sampled every 1/`tableResolution` input samples from 0 to `halfWidth`.
     private let table: [Float]
+    private let integerKernel: [Float]
+    private let integerGain: Float
     /// Input samples still needed, preceded at first by `halfWidth` samples of silence.
     private var history: [Float]
     /// The stream index of `history[0]`; the stream's first sample is 0.
@@ -58,6 +60,15 @@ public struct PCM16Converter: Sendable {
                 return Float(cutoff * sinc * blackman)
             }
         }
+        // At 48 → 16 kHz every output lands on a whole input sample. Reuse that
+        // one filter phase in the original accumulation order, including its gain.
+        if halfWidth > 0, step.rounded() == step {
+            let table = table
+            integerKernel = ((1 - halfWidth)...halfWidth).map { table[abs($0) * Self.tableResolution] }
+        } else {
+            integerKernel = []
+        }
+        integerGain = integerKernel.reduce(0, +)
         history = Array(repeating: 0, count: halfWidth)
         historyStart = -halfWidth
     }
@@ -93,6 +104,13 @@ public struct PCM16Converter: Sendable {
     private func sample(at time: Double) -> Float {
         let center = Int(time)
         var sum: Float = 0
+        if !integerKernel.isEmpty {
+            let offset = center - halfWidth + 1 - historyStart
+            for i in integerKernel.indices {
+                sum += history[offset + i] * integerKernel[i]
+            }
+            return sum / integerGain
+        }
         var weights: Float = 0
         for index in (center - halfWidth + 1)...(center + halfWidth) {
             let position = abs(time - Double(index)) * Double(Self.tableResolution)
