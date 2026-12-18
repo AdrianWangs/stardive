@@ -1,13 +1,7 @@
-# Stardive
+# <a name="stardive"></a>![Stardive](docs/images/horizon.jpg)
 
 <p align="center">
-  <strong>Tell your iPhone what to do, and watch it happen.</strong>
-</p>
-
-<p align="center">
-  <a href="#getting-started">Getting started</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#privacy-and-safety">Privacy and safety</a>
+  <strong>Tell your iPhone what to do, and watch&nbsp;it&nbsp;happen.</strong>
 </p>
 
 <p align="center">
@@ -16,19 +10,48 @@
   <a href="#getting-started"><img src="https://img.shields.io/badge/status-experimental-555?style=flat" alt="Experimental"></a>
 </p>
 
----
+<p align="center">
+  <a href="#getting-started">Setup</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#privacy-and-safety">Privacy</a>
+</p>
 
-Stardive is a voice agent that operates an iPhone in real time, running on the phone itself. Say "open the calculator and multiply twelve by twelve" and it taps, types and swipes through your apps while the Dynamic Island shows what it's doing. Think OpenAI's Skydive, for iPhone.
+Stardive is a voice agent that runs on your iPhone. Tell it what you want to do and it taps, types and swipes across apps. The Dynamic Island shows what it heard and what it's doing.
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/calculator.mp4"><img src="docs/images/calculator.gif" width="100%" alt="Watch Stardive calculate five times five with sound"></a>
+      <br><strong>Calculator</strong><br>
+      Multiplies 5 by 5 and shows 25.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/translate.mp4"><img src="docs/images/translate.gif" width="100%" alt="Watch Stardive use Google Translate with sound"></a>
+      <br><strong>Google Translate</strong><br>
+      Translates “hello” into Japanese.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/chatgpt.mp4"><img src="docs/images/chatgpt.gif" width="100%" alt="Watch Stardive open ChatGPT and draft a question with sound"></a>
+      <br><strong>ChatGPT</strong><br>
+      Drafts a question about the fastest car sold in Canada.
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  Select a clip for sound ·
+  <a href="https://x.com/imnotchalk/status/2133065780858343562">Full demo on X (36s)</a>
+</p>
 
 ## Features
 
-- **Starts before you finish.** A turn begins two words into your sentence. Safe steps, like opening an app, run at once; typing and anything risky wait for the whole sentence.
-- **Fast.** The first action arrives 0.3 to 0.5 s after the model is asked. "Open the calculator and multiply 12 times 12" from the Home Screen is done 1.8 s after the sentence ends (iPhone 15 Pro Max).
+- **Starts before you finish.** With live transcription, a turn can begin two words into your sentence. Safe steps, like opening an app, run at once; typing and anything risky wait for the whole sentence.
+- **Fast.** On an iPhone 15 Pro Max, the first action arrived 0.3 to 0.5 seconds after the model was asked.
 - **Acts as the answer streams.** The model replies in plain action lines that run as they arrive, and consecutive taps reach the phone in one request.
-- **Interruptible.** Speak to change course. "Stop", "home" and "scroll down" never wait for a model.
+- **Interruptible.** Speak to change course. Once transcribed, "stop", "home" and "scroll down" run without calling the action model.
 - **A countdown before anything risky.** Sending, posting, paying and deleting wait three seconds, with Cancel in the island.
 - **Dynamic Island.** What it heard, what it's doing, and a Stop button.
-- **No account.** Your own Soniox and OpenRouter keys, kept in the Keychain.
+- **No Stardive account.** Your provider keys stay in the iPhone Keychain.
 
 ## Getting started
 
