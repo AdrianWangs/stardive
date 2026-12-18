@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="#getting-started">Setup</a> ·
+  <a href="#download-ipas">Download IPAs</a> ·
+  <a href="#build-from-source">Build from source</a> ·
   <a href="#models">Models</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#privacy-and-safety">Privacy</a>
@@ -56,7 +57,18 @@ Stardive is a voice agent that runs on your iPhone. Tell it what you want to do 
 
 ## Getting started
 
-Stardive is built from source and installed with your own developer signing. You need:
+### Download IPAs
+
+To skip compiling, download **both** files from the [latest release](https://github.com/DanielOu1208/stardive/releases/latest):
+
+- [Stardive.ipa](https://github.com/DanielOu1208/stardive/releases/latest/download/Stardive.ipa) is the voice app.
+- [iCTRLUITests-Runner.ipa](https://github.com/DanielOu1208/stardive/releases/latest/download/iCTRLUITests-Runner.ipa) reads the screen and performs taps, typing and swipes.
+
+Verify the [checksums](https://github.com/DanielOu1208/stardive/releases/latest/download/SHA256SUMS), then **sign both IPAs with your own Apple account**. The [installation guide](https://github.com/DanielOu1208/stardive/releases/latest/download/INSTALL.md) uses a Mac with Xcode 27 to prepare an iPhone running iOS 27 or later. Windows and Linux setup hasn't been verified.
+
+### Build from source
+
+To build and sign Stardive yourself, you need:
 
 - **A Mac with Xcode 27,** signed in with your Apple ID under Xcode → Settings → Accounts.
 - **An iPhone on iOS 27** with Developer Mode on (Settings → Privacy & Security → Developer Mode), connected by cable, unlocked and trusting the Mac. Open Xcode → Window → Devices and Simulators once so Xcode prepares it for development.
