@@ -129,4 +129,31 @@ final class RiskGateTests: XCTestCase {
         XCTAssertEqual(RiskGate.risk(of: .tap(element: 6), in: screen), "Tap 确认删除")
         XCTAssertNil(RiskGate.risk(of: .tap(element: 7), in: screen))
     }
+
+    func testReversibleIntermediateButtonsAreNotBlockedWhileFinalCommitsAreGated() {
+        let screen = Screens.screen(app: "com.taobao.taobao", Screens.column([
+            ("Button", "立即购买", "buy_now_btn"),
+            ("Button", "去结算(2)", "checkout_btn"),
+            ("Button", "加入购物车", "add_cart"),
+            ("Button", "收藏", "fav_btn"),
+            ("Button", "Add to Cart", "buy_cart"),
+            ("Button", "免密支付 ¥38.5", ""),
+            ("Button", "买单", ""),
+            ("Button", "确认支付", ""),
+            ("Button", "注销账号", ""),
+            ("Button", "清空历史", ""),
+            ("Button", "发布", ""),
+        ]))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 1), in: screen), "立即购买 enters confirmation page and must not block")
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 2), in: screen), "去结算(2) enters confirmation page and must not block")
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 3), in: screen))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 4), in: screen))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 5), in: screen))
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 6), in: screen), "Tap 免密支付 ¥38.5")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 7), in: screen), "Tap 买单")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 8), in: screen), "Tap 确认支付")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 9), in: screen), "Tap 注销账号")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 10), in: screen), "Tap 清空历史")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 11), in: screen), "Tap 发布")
+    }
 }

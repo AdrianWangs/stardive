@@ -4,6 +4,7 @@ import Foundation
 extension Notification.Name {
     static let stardiveStopRequested = Notification.Name("stardive.stopRequested")
     static let stardiveCancelRequested = Notification.Name("stardive.cancelRequested")
+    static let stardiveApproveRiskRequested = Notification.Name("stardive.approveRiskRequested")
     static let stardiveToggleMicMuteRequested = Notification.Name("stardive.toggleMicMuteRequested")
     static let stardiveResumeRequested = Notification.Name("stardive.resumeRequested")
 }
@@ -20,13 +21,24 @@ struct StopSessionIntent: LiveActivityIntent {
     }
 }
 
-/// The Cancel button shown while a risky action counts down.
+/// The Cancel button shown while a risky action counts down or awaits manual approval.
 struct CancelConfirmationIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "取消 Siri Auto 操作"
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
         NotificationCenter.default.post(name: .stardiveCancelRequested, object: nil)
+        return .result()
+    }
+}
+
+/// Approves a paused high-risk action directly from the Dynamic Island without foregrounding the app.
+struct ApproveRiskActionIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "确认执行 Siri Auto 高风险操作"
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .stardiveApproveRiskRequested, object: nil)
         return .result()
     }
 }

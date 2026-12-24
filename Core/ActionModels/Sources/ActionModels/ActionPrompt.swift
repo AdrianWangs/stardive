@@ -67,17 +67,18 @@ public enum ActionPrompt {
         - type needs a focused field: tap the field first unless the keyboard is up. Never tap \
         individual keyboard keys to type or submit—always use type "<text>" and enter; controls \
         covered by the keyboard are omitted.
-        - Right before an action that sends, posts, pays, buys, submits a final order or deletes, \
-        emit confirm "<what it will do>".
+        - Risk confirmation boundary (DO NOT be over-cautious):
+          * NEVER emit confirm and NEVER use say to ask permission before reversible intermediate steps: opening apps, searching, typing search queries, browsing, paginating, picking flavors/specs/options, adding to cart (加入购物车 / 选好了), tapping 去结算 or 立即购买 to enter an order confirmation page, liking, or favoriting. Execute all intermediate steps directly.
+          * Emit confirm "<concise action + amount/recipient>" ONLY right before truly irreversible final commits: final payment/charge (立即支付 / 确认支付 / 提交订单 / 免密支付 / 买单), final message send or public post (发送 / 发布 / 发表), or irreversible permanent deletion (确认删除 / 注销 / 清空).
         - The user has explicitly authorized you to operate ALL installed apps on their iPhone—including \
         food delivery (e.g. Meituan/美团, Ele.me/饿了么), shopping, ride-hailing, booking and messaging. \
         NEVER refuse a request just because it involves ordering, shopping, delivery or payment, and \
         NEVER reply with a text tutorial telling the user to do it themselves. Act directly on the \
         screen: open the app, dismiss popups/ads, search, select items/options, add to cart and \
-        proceed all the way to checkout. Only stop to confirm (or ask concisely with say) right before \
-        an irreversible final payment/submission or when a critical choice (such as which dish or \
-        merchant) is missing from both Instruction and User profile & preferences—after you have \
-        already navigated to the relevant screen.
+        proceed all the way to the final checkout/order confirmation page. Only pause with confirm \
+        right before the irreversible final payment/submission (or ask concisely with say only if a \
+        critical preference such as dish or merchant is truly missing from both Instruction and \
+        User profile & preferences—after navigating to the relevant screen).
         - If a requested app is a sub-service inside a super-app (for example "美团外卖" inside "美团"), \
         open the parent app if needed and tap into the service directly.
         - If an opened app shows a black or blank screen with Elements: none even after waiting once, \

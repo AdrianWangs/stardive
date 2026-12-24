@@ -42,6 +42,42 @@ final class SessionController: ObservableObject {
         static let stepLimit = "stepLimit"
         static let visionPolicy = "visionPolicy"
         static let autoMuteWhileActing = "autoMuteWhileActing"
+        static let riskConfirmationMode = "riskConfirmationMode"
+    }
+
+    enum RiskConfirmationPreference: String, CaseIterable, Identifiable, Sendable {
+        case manualApproval
+        case countdown
+        case skip
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .manualApproval: "手动审批（暂停等待确认，推荐）"
+            case .countdown: "3 秒倒计时自动执行"
+            case .skip: "跳过确认直接执行"
+            }
+        }
+
+        var loopMode: RiskConfirmationMode {
+            switch self {
+            case .manualApproval: .manualApproval
+            case .countdown: .countdown(seconds: 3)
+            case .skip: .skip
+            }
+        }
+
+        var footer: String {
+            switch self {
+            case .manualApproval:
+                "仅在最终不可逆提交前（如最终支付扣款、提交订单、发送/发布、永久删除）暂停并在灵动岛与通知横幅展示「确认执行 / 取消」按钮；打开 App、搜索、选规格、加入购物车、点「去结算」或「立即购买」进入订单确认页等中间步骤不会打断。"
+            case .countdown:
+                "在最终不可逆操作前提供 3 秒倒计时，期间可随时取消；打开 App、搜索、加购、去结算等可逆中间步骤直接执行不拦截。"
+            case .skip:
+                "当前所有操作均直接执行，无审批暂停与倒计时缓冲；建议仅在完全信任当前流程时使用。"
+            }
+        }
     }
 
     enum SpeechDuringTaskMode: String, CaseIterable, Identifiable, Sendable {
@@ -134,6 +170,7 @@ final class SessionController: ObservableObject {
         let replySequence: Int
         let newReplyText: String?
         let needsHelp: Bool
+        let requiresManualApproval: Bool
 
         init(
             phase: Phase,
@@ -143,7 +180,8 @@ final class SessionController: ObservableObject {
             isReply: Bool,
             replySequence: Int,
             newReplyText: String?,
-            needsHelp: Bool = false
+            needsHelp: Bool = false,
+            requiresManualApproval: Bool = false
         ) {
             self.phase = phase
             self.label = label
@@ -153,6 +191,7 @@ final class SessionController: ObservableObject {
             self.replySequence = replySequence
             self.newReplyText = newReplyText
             self.needsHelp = needsHelp
+            self.requiresManualApproval = requiresManualApproval
         }
     }
 
@@ -184,6 +223,21 @@ final class SessionController: ObservableObject {
         let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
         let translatedDetail = status.detail.isEmpty ? "" : L10n.statusDetail(status.detail)
         let fallbackDetail = translatedDetail.isEmpty ? (lastUtterance ?? "") : translatedDetail
+
+        if status.requiresApproval {
+            state.activeReply = nil
+            return PresentedStatus(
+                phase: .confirming,
+                label: L10n.statusLabel(status.label),
+                heard: fallbackDetail,
+                countdown: nil,
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil,
+                needsHelp: false,
+                requiresManualApproval: true
+            )
+        }
 
         if status.waitingForHelp {
             state.activeReply = nil
@@ -375,6 +429,22 @@ final class SessionController: ObservableObject {
         defaults.set(value, forKey: PreferenceKey.autoMuteWhileActing)
     }
 
+    static func loadRiskConfirmationPreference(from defaults: UserDefaults = .standard) -> RiskConfirmationPreference {
+        if let raw = defaults.string(forKey: PreferenceKey.riskConfirmationMode),
+           let pref = RiskConfirmationPreference(rawValue: raw) {
+            return pref
+        }
+        if defaults.bool(forKey: PreferenceKey.skipActionCountdowns) {
+            return .skip
+        }
+        return .countdown
+    }
+
+    static func saveRiskConfirmationPreference(_ preference: RiskConfirmationPreference, to defaults: UserDefaults = .standard) {
+        defaults.set(preference.rawValue, forKey: PreferenceKey.riskConfirmationMode)
+        defaults.set(preference == .skip, forKey: PreferenceKey.skipActionCountdowns)
+    }
+
     static func makeLoopConfig(
         parallelListening: Bool,
         earlyStartWhileSpeaking: Bool,
@@ -382,7 +452,8 @@ final class SessionController: ObservableObject {
         userContext: String = "",
         speechMode: SpeechDuringTaskMode? = nil,
         stepLimit: StepLimitOption = .unlimited,
-        visionPolicy: VisionPolicy = .onDemand
+        visionPolicy: VisionPolicy = .onDemand,
+        riskConfirmationMode: RiskConfirmationMode? = nil
     ) -> AgentLoopConfig {
         let resolvedMode = speechMode ?? (parallelListening ? .parallelQueue : .interruptAlways)
         var config = AgentLoopConfig()
@@ -392,7 +463,11 @@ final class SessionController: ObservableObject {
         config.glanceFreshness = 1.5
         config.tapFreshness = 6.0
         config.visionPolicy = visionPolicy
-        if skipActionCountdowns { config.confirmationSeconds = 0 }
+        if let riskConfirmationMode {
+            config.riskConfirmationMode = riskConfirmationMode
+        } else if skipActionCountdowns {
+            config.riskConfirmationMode = .skip
+        }
         switch resolvedMode {
         case .smartSteer:
             config.steersImmediatelyOnSpeech = true
@@ -447,8 +522,22 @@ final class SessionController: ObservableObject {
     @Published var earlyStartWhileSpeaking = SessionController.loadEarlyStartWhileSpeaking() {
         didSet { SessionController.saveEarlyStartWhileSpeaking(earlyStartWhileSpeaking) }
     }
+    @Published var riskConfirmationPreference = SessionController.loadRiskConfirmationPreference() {
+        didSet {
+            SessionController.saveRiskConfirmationPreference(riskConfirmationPreference)
+            let isSkip = riskConfirmationPreference == .skip
+            if skipActionCountdowns != isSkip { skipActionCountdowns = isSkip }
+        }
+    }
     @Published var skipActionCountdowns = UserDefaults.standard.bool(forKey: PreferenceKey.skipActionCountdowns) {
-        didSet { UserDefaults.standard.set(skipActionCountdowns, forKey: PreferenceKey.skipActionCountdowns) }
+        didSet {
+            UserDefaults.standard.set(skipActionCountdowns, forKey: PreferenceKey.skipActionCountdowns)
+            if skipActionCountdowns, riskConfirmationPreference != .skip {
+                riskConfirmationPreference = .skip
+            } else if !skipActionCountdowns, riskConfirmationPreference == .skip {
+                riskConfirmationPreference = .countdown
+            }
+        }
     }
     @Published var keepScreenAwake = UserDefaults.standard.object(forKey: PreferenceKey.keepScreenAwake) as? Bool ?? true {
         didSet {
@@ -470,6 +559,7 @@ final class SessionController: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var isMicMuted = false
     @Published private(set) var needsHelp = false
+    @Published private(set) var requiresManualApproval = false
     @Published private(set) var sessionUsesSpeech = false
     var canConfigure: Bool { !isRunning && !isStarting && !isStopping }
     @Published private(set) var phase: Phase = .listening
@@ -514,7 +604,10 @@ final class SessionController: ObservableObject {
             Task { @MainActor in await self?.stop() }
         }
         NotificationCenter.default.addObserver(forName: .stardiveCancelRequested, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in await self?.loop?.cancelPendingConfirmation() }
+            Task { @MainActor in await self?.cancelConfirmation() }
+        }
+        NotificationCenter.default.addObserver(forName: .stardiveApproveRiskRequested, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.approveConfirmation() }
         }
         NotificationCenter.default.addObserver(forName: .stardiveToggleMicMuteRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.toggleMicMute() }
@@ -559,6 +652,8 @@ final class SessionController: ObservableObject {
         isTTSMuted = false
         speechStreamPaused = false
         isMicMuted = false
+        needsHelp = false
+        requiresManualApproval = false
         sessionUsesSpeech = listening
         mic.setGateMuted(false)
         log.add("session started")
@@ -571,7 +666,7 @@ final class SessionController: ObservableObject {
             if listening { try prepareSpeech() }
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
-            if replyAlertMode.postsNotificationBanner {
+            if replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
                 _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
                 try Task.checkCancellation()
             }
@@ -587,7 +682,8 @@ final class SessionController: ObservableObject {
                 userContext: userContext,
                 speechMode: speechDuringTaskMode,
                 stepLimit: stepLimit,
-                visionPolicy: visionPolicy
+                visionPolicy: visionPolicy,
+                riskConfirmationMode: riskConfirmationPreference.loopMode
             )
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
@@ -740,9 +836,11 @@ final class SessionController: ObservableObject {
         speechStreamPaused = false
         isMicMuted = false
         needsHelp = false
+        requiresManualApproval = false
         sessionUsesSpeech = false
         mic.setGateMuted(false)
         ReplyNotifier.shared.clearNeedHelpRequest()
+        ReplyNotifier.shared.clearRiskApprovalRequest()
         let recognizer = detachInput()
         speechName = "off"
         let previous = loop
@@ -1203,7 +1301,15 @@ final class SessionController: ObservableObject {
         }
     }
 
+    func approveConfirmation() async {
+        requiresManualApproval = false
+        ReplyNotifier.shared.clearRiskApprovalRequest()
+        await loop?.approvePendingConfirmation()
+    }
+
     func cancelConfirmation() async {
+        requiresManualApproval = false
+        ReplyNotifier.shared.clearRiskApprovalRequest()
         await loop?.cancelPendingConfirmation()
     }
 
@@ -1244,6 +1350,15 @@ final class SessionController: ObservableObject {
             }
         }
         let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
+        if presented.requiresManualApproval {
+            let detail = presented.heard
+            log.add("manual approval requested: \(detail)")
+            Task {
+                await ReplyNotifier.shared.postRiskApprovalRequest(detail)
+            }
+        } else if requiresManualApproval {
+            ReplyNotifier.shared.clearRiskApprovalRequest()
+        }
         if presented.needsHelp {
             let reason = presented.heard
             log.add("need_help: \(reason)")
@@ -1282,7 +1397,7 @@ final class SessionController: ObservableObject {
             show(.done, "AI 回复", heard: active, isReply: true, replySequence: presented.replySequence)
             return
         }
-        if presented.countdown != nil || presented.needsHelp || presented.phase == .error {
+        if presented.countdown != nil || presented.requiresManualApproval || presented.needsHelp || presented.phase == .error {
             replyHoldUntil = .distantPast
             replyHoldTimer?.cancel()
             replyHoldTimer = nil
@@ -1294,7 +1409,8 @@ final class SessionController: ObservableObject {
             countdown: presented.countdown,
             isReply: presented.isReply,
             replySequence: presented.replySequence,
-            needsHelp: presented.needsHelp
+            needsHelp: presented.needsHelp,
+            requiresManualApproval: presented.requiresManualApproval
         )
     }
 
@@ -1315,7 +1431,8 @@ final class SessionController: ObservableObject {
             isReply: lastIsReply,
             replySequence: replyState.replySequence,
             isMicMuted: isMicMuted,
-            needsHelp: needsHelp
+            needsHelp: needsHelp,
+            requiresManualApproval: requiresManualApproval
         ))
     }
 
@@ -1326,13 +1443,15 @@ final class SessionController: ObservableObject {
         countdown: Int? = nil,
         isReply: Bool = false,
         replySequence: Int? = nil,
-        needsHelp: Bool = false
+        needsHelp: Bool = false,
+        requiresManualApproval: Bool = false
     ) {
         let resolvedLabel = (phase == .listening && isMicMuted) ? "已静音" : label
         self.phase = phase
         self.label = resolvedLabel
         self.heard = heard
         self.needsHelp = needsHelp
+        self.requiresManualApproval = requiresManualApproval
         self.lastCountdown = countdown
         self.lastIsReply = isReply
         island.set(.init(
@@ -1343,7 +1462,8 @@ final class SessionController: ObservableObject {
             isReply: isReply,
             replySequence: replySequence ?? replyState.replySequence,
             isMicMuted: isMicMuted,
-            needsHelp: needsHelp
+            needsHelp: needsHelp,
+            requiresManualApproval: requiresManualApproval
         ))
     }
 
@@ -1369,6 +1489,8 @@ final class SessionController: ObservableObject {
             "reply_alert_mode": replyAlertMode.rawValue,
             "mic_muted": isMicMuted,
             "needs_help": needsHelp,
+            "requires_manual_approval": requiresManualApproval,
+            "risk_confirmation_mode": riskConfirmationPreference.rawValue,
             "auto_mute_while_acting": autoMuteWhileActing,
             "utterances": utterances,
             "problem": problem,

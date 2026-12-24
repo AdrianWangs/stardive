@@ -28,6 +28,7 @@ enum L10n {
         case "Running Script": return "执行脚本中"
         case "Saving Skill": return "保存技能中"
         case "Confirming": return "待确认"
+        case "Approval Required": return "待审批"
         case "Answering": return "回答中"
         case "Done": return "已完成"
         case "Stopped": return "已停止"

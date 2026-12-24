@@ -98,7 +98,40 @@ struct ContentView: View {
                 .padding(.horizontal, 20)
             }
 
-            if session.needsHelp {
+            if session.requiresManualApproval {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("高风险操作待审批", systemImage: "exclamationmark.shield.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(session.heard.isEmpty ? "请确认是否继续执行此不可逆操作。" : session.heard)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await session.approveConfirmation() }
+                        } label: {
+                            Label("确认执行", systemImage: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .accessibilityIdentifier("approve-risk-button")
+
+                        Button(role: .destructive) {
+                            Task { await session.cancelConfirmation() }
+                        } label: {
+                            Text("取消")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("cancel-risk-button")
+                    }
+                }
+                .padding(14)
+                .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 20)
+            } else if session.needsHelp {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("需要你处理后继续", systemImage: "hand.raised.fill")
                         .font(.subheadline.weight(.semibold))

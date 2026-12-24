@@ -63,6 +63,10 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
     static let resumeHelpActionIdentifier = "stardive.action.resumeHelp"
     static let stopSessionActionIdentifier = "stardive.action.stopSession"
     static let needHelpNotificationIdentifier = "stardive.needHelp.active"
+    static let riskApprovalCategoryIdentifier = "stardive.category.riskApproval"
+    static let approveRiskActionIdentifier = "stardive.action.approveRisk"
+    static let cancelRiskActionIdentifier = "stardive.action.cancelRisk"
+    static let riskApprovalNotificationIdentifier = "stardive.riskApproval.active"
 
     private var delegateInstalled = false
 
@@ -91,7 +95,24 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([helpCategory])
+
+        let approveRiskAction = UNNotificationAction(
+            identifier: Self.approveRiskActionIdentifier,
+            title: "确认执行",
+            options: []
+        )
+        let cancelRiskAction = UNNotificationAction(
+            identifier: Self.cancelRiskActionIdentifier,
+            title: "取消",
+            options: [.destructive]
+        )
+        let riskApprovalCategory = UNNotificationCategory(
+            identifier: Self.riskApprovalCategoryIdentifier,
+            actions: [approveRiskAction, cancelRiskAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([helpCategory, riskApprovalCategory])
     }
 
     func authorizationStatus() async -> UNAuthorizationStatus {
@@ -162,6 +183,32 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.needHelpNotificationIdentifier])
     }
 
+    /// Posts an interactive local notification banner when manual approval mode pauses before a
+    /// final irreversible action, allowing one-tap Approve/Cancel without leaving the active app.
+    func postRiskApprovalRequest(_ detail: String) async {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard status == .authorized || status == .provisional || status == .ephemeral else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "高风险操作待审批"
+        content.body = detail.isEmpty ? "请确认是否继续执行此操作。" : detail
+        content.sound = .default
+        content.categoryIdentifier = Self.riskApprovalCategoryIdentifier
+        content.interruptionLevel = .timeSensitive
+
+        let request = UNNotificationRequest(
+            identifier: Self.riskApprovalNotificationIdentifier,
+            content: content,
+            trigger: nil
+        )
+        try? await center.add(request)
+    }
+
+    func clearRiskApprovalRequest() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.riskApprovalNotificationIdentifier])
+    }
+
     func clearDeliveredReplies() {
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notifications in
@@ -196,6 +243,10 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
             NotificationCenter.default.post(name: .stardiveResumeRequested, object: nil)
         case Self.stopSessionActionIdentifier:
             NotificationCenter.default.post(name: .stardiveStopRequested, object: nil)
+        case Self.approveRiskActionIdentifier:
+            NotificationCenter.default.post(name: .stardiveApproveRiskRequested, object: nil)
+        case Self.cancelRiskActionIdentifier:
+            NotificationCenter.default.post(name: .stardiveCancelRequested, object: nil)
         default:
             break
         }

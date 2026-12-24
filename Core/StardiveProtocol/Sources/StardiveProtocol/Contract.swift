@@ -331,18 +331,22 @@ public struct AgentStatus: Sendable, Equatable {
     public var countdown: Double?
     /// True when the loop paused via `need_help` and is waiting for the user to tap Resume.
     public var waitingForHelp: Bool
+    /// True when a high-risk action is paused waiting for explicit manual approval.
+    public var requiresApproval: Bool
 
     public init(
         phase: AgentPhase,
         label: String,
         detail: String = "",
         countdown: Double? = nil,
-        waitingForHelp: Bool = false
+        waitingForHelp: Bool = false,
+        requiresApproval: Bool = false
     ) {
         self.phase = phase
         self.label = label
         self.detail = detail
         self.countdown = countdown
         self.waitingForHelp = waitingForHelp
+        self.requiresApproval = requiresApproval
     }
 }

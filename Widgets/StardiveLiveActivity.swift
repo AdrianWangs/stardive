@@ -75,12 +75,18 @@ struct StardiveLiveActivity: Widget {
 private let mutedAmberTint = Color(red: 0.96, green: 0.68, blue: 0.14)
 
 private func isHighlightedReply(_ state: StardiveActivityAttributes.ContentState) -> Bool {
-    state.isReply && state.countdown == nil && state.phase != .listening && state.phase != .error && state.phase != .confirming
+    state.isReply
+        && !state.requiresManualApproval
+        && state.countdown == nil
+        && state.phase != .listening
+        && state.phase != .error
+        && state.phase != .confirming
 }
 
 private func isShowingMutedIndicator(_ state: StardiveActivityAttributes.ContentState) -> Bool {
     state.isMicMuted
         && !state.needsHelp
+        && !state.requiresManualApproval
         && state.countdown == nil
         && state.phase != .confirming
         && state.phase != .error
@@ -88,6 +94,7 @@ private func isShowingMutedIndicator(_ state: StardiveActivityAttributes.Content
 }
 
 private func stateTint(for state: StardiveActivityAttributes.ContentState) -> Color {
+    if state.requiresManualApproval { return .orange }
     if state.needsHelp { return .yellow }
     if isHighlightedReply(state) { return .mint }
     if isShowingMutedIndicator(state) { return mutedAmberTint }
@@ -105,6 +112,7 @@ private struct PhaseIcon: View {
     let state: StardiveActivityAttributes.ContentState
 
     private var symbol: String {
+        if state.requiresManualApproval { return "exclamationmark.shield.fill" }
         if state.needsHelp { return "hand.raised.fill" }
         if isHighlightedReply(state) { return "bubble.left.and.text.bubble.right.fill" }
         if isShowingMutedIndicator(state) { return "mic.slash.fill" }
@@ -118,12 +126,27 @@ private struct PhaseIcon: View {
     }
 }
 
-/// Resume/Stop when waiting for human help; Cancel while counting down; otherwise Mute/Unmute + Stop.
+/// Approve/Cancel for manual high-risk approval; Resume/Stop for `need_help`; Cancel during countdown;
+/// otherwise Mute/Unmute + Stop.
 private struct SessionButton: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
-        if state.needsHelp {
+        if state.requiresManualApproval {
+            HStack(spacing: 6) {
+                Button(intent: ApproveRiskActionIntent()) {
+                    Label("确认执行", systemImage: "checkmark")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(.green)
+
+                Button(intent: CancelConfirmationIntent()) {
+                    Label("取消", systemImage: "xmark")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(.orange)
+            }
+        } else if state.needsHelp {
             HStack(spacing: 6) {
                 Button(intent: ResumeSessionIntent()) {
                     Label("继续", systemImage: "play.fill")

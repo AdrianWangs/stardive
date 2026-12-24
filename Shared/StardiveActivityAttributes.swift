@@ -34,9 +34,11 @@ struct StardiveActivityAttributes: ActivityAttributes {
         var isMicMuted: Bool = false
         /// True when the agent paused via `need_help` and is waiting for the user to tap Continue.
         var needsHelp: Bool = false
+        /// True when a high-risk action is paused waiting for explicit Approve / Cancel buttons.
+        var requiresManualApproval: Bool = false
 
         enum CodingKeys: String, CodingKey {
-            case phase, label, heard, countdown, isReply, replySequence, isMicMuted, needsHelp
+            case phase, label, heard, countdown, isReply, replySequence, isMicMuted, needsHelp, requiresManualApproval
         }
 
         init(
@@ -47,7 +49,8 @@ struct StardiveActivityAttributes: ActivityAttributes {
             isReply: Bool = false,
             replySequence: Int = 0,
             isMicMuted: Bool = false,
-            needsHelp: Bool = false
+            needsHelp: Bool = false,
+            requiresManualApproval: Bool = false
         ) {
             self.phase = phase
             self.label = label
@@ -57,6 +60,7 @@ struct StardiveActivityAttributes: ActivityAttributes {
             self.replySequence = replySequence
             self.isMicMuted = isMicMuted
             self.needsHelp = needsHelp
+            self.requiresManualApproval = requiresManualApproval
         }
 
         /// Tolerates legacy cached Live Activity payloads that predate newer fields.
@@ -70,6 +74,7 @@ struct StardiveActivityAttributes: ActivityAttributes {
             replySequence = try container.decodeIfPresent(Int.self, forKey: .replySequence) ?? 0
             isMicMuted = try container.decodeIfPresent(Bool.self, forKey: .isMicMuted) ?? false
             needsHelp = try container.decodeIfPresent(Bool.self, forKey: .needsHelp) ?? false
+            requiresManualApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresManualApproval) ?? false
         }
     }
 

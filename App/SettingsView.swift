@@ -186,28 +186,39 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("跳过高风险操作倒计时", isOn: Binding(
-                        get: { session.skipActionCountdowns },
-                        set: { skip in
-                            if skip { showingCountdownWarning = true }
-                            else { session.skipActionCountdowns = false }
+                    Picker("高风险操作确认方式", selection: Binding(
+                        get: { session.riskConfirmationPreference },
+                        set: { next in
+                            if next == .skip {
+                                showingCountdownWarning = true
+                            } else {
+                                session.riskConfirmationPreference = next
+                                if next == .manualApproval {
+                                    Task {
+                                        _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
+                                        notificationStatus = await ReplyNotifier.shared.authorizationStatus()
+                                    }
+                                }
+                            }
                         }
-                    ))
-                    .accessibilityIdentifier("skip-action-countdowns")
-                    .alert("确认跳过操作倒计时？", isPresented: $showingCountdownWarning) {
+                    )) {
+                        ForEach(SessionController.RiskConfirmationPreference.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .accessibilityIdentifier("risk-confirmation-mode")
+                    .alert("确认跳过高风险操作确认？", isPresented: $showingCountdownWarning) {
                         Button("取消", role: .cancel) {}
-                        Button("跳过倒计时", role: .destructive) {
-                            session.skipActionCountdowns = true
+                        Button("跳过确认", role: .destructive) {
+                            session.riskConfirmationPreference = .skip
                         }
                     } message: {
-                        Text("开启后，Siri Auto 将立即执行发送消息、发帖、支付或删除等操作，即使识别有误也不会留出取消时间。此选项会保持开启，直到你手动关闭。")
+                        Text("开启后，Siri Auto 将立即执行最终支付、提交订单、发送消息、发帖或删除等不可逆操作，不会暂停等待审批或倒计时。此选项会保持开启，直到你手动改回。")
                     }
                 } header: {
                     Text("安全设置")
                 } footer: {
-                    Text(session.skipActionCountdowns
-                         ? "当前所有操作将直接执行，无倒计时确认。关闭此开关可恢复取消缓冲时间。"
-                         : "默认情况下，Siri Auto 会在执行高风险操作前提供 3 秒倒计时，方便你随时取消。")
+                    Text(session.riskConfirmationPreference.footer)
                 }
 
                 Section {

@@ -242,4 +242,58 @@ final class ConfirmationTests: XCTestCase {
             "listening Listening",
         ])
     }
+
+    // MARK: Manual approval mode
+
+    func testManualApprovalModePausesUntilExplicitlyApprovedThenExecutes() async {
+        let h = Harness(screen: Screens.compose) {
+            $0.riskConfirmationMode = .manualApproval
+        }
+        h.model.reply(.confirm(what: "发送消息给张三"), .tap(element: 2), .done(summary: "已发送"))
+
+        await h.say("发消息给张三")
+        await h.status("awaiting manual approval") {
+            $0.phase == .confirming && $0.requiresApproval && $0.label == "Approval Required"
+        }
+
+        // Stray partial speech must not cancel manual approval.
+        await h.loop.handle(partial: "嗯")
+        XCTAssertEqual(h.phone.performed.values, [], "must not execute before explicit approval")
+
+        await h.loop.approvePendingConfirmation()
+        await h.backToListening()
+
+        XCTAssertEqual(h.phone.performed.values, [.tap(element: 2)])
+        XCTAssertEqual(h.metrics.values.last?.outcome, .done)
+    }
+
+    func testManualApprovalModeCancelsWithoutExecuting() async {
+        let h = Harness(screen: Screens.compose) {
+            $0.riskConfirmationMode = .manualApproval
+        }
+        h.model.reply(.tap(element: 2), .done(summary: "Sent"))
+
+        await h.say("send it")
+        await h.status("awaiting manual approval") {
+            $0.phase == .confirming && $0.requiresApproval
+        }
+
+        await h.loop.cancelPendingConfirmation()
+        await h.backToListening()
+
+        XCTAssertEqual(h.phone.performed.values, [])
+        XCTAssertEqual(h.metrics.values.last?.outcome, .interrupted)
+        XCTAssertTrue(h.statuses.values.contains { $0.label == "Cancelled" })
+    }
+
+    func testRiskConfirmationModeDecodesWithSafeDefaults() throws {
+        let legacyEmpty = try JSONDecoder().decode(RiskConfirmationMode.self, from: Data("{}".utf8))
+        XCTAssertEqual(legacyEmpty, .countdown(seconds: 3))
+
+        for mode in [RiskConfirmationMode.manualApproval, .countdown(seconds: 5), .skip] {
+            let encoded = try JSONEncoder().encode(mode)
+            let decoded = try JSONDecoder().decode(RiskConfirmationMode.self, from: encoded)
+            XCTAssertEqual(decoded, mode)
+        }
+    }
 }

@@ -11,6 +11,48 @@ public enum VisionPolicy: String, CaseIterable, Sendable, Equatable, Codable {
     case textOnly
 }
 
+/// Controls how high-risk irreversible actions are confirmed before execution.
+public enum RiskConfirmationMode: Sendable, Equatable, Codable {
+    /// Counts down for `seconds` and executes automatically unless cancelled.
+    case countdown(seconds: Int)
+    /// Pauses indefinitely until the user explicitly taps Approve or Cancel.
+    case manualApproval
+    /// Executes immediately without countdown or pause.
+    case skip
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case seconds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "countdown"
+        switch kind {
+        case "manualApproval":
+            self = .manualApproval
+        case "skip":
+            self = .skip
+        default:
+            let seconds = try container.decodeIfPresent(Int.self, forKey: .seconds) ?? 3
+            self = .countdown(seconds: max(1, seconds))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .countdown(let seconds):
+            try container.encode("countdown", forKey: .kind)
+            try container.encode(seconds, forKey: .seconds)
+        case .manualApproval:
+            try container.encode("manualApproval", forKey: .kind)
+        case .skip:
+            try container.encode("skip", forKey: .kind)
+        }
+    }
+}
+
 /// Limits and timings of an `AgentLoop`.
 public struct AgentLoopConfig: Sendable {
     /// Phone actions one task may perform before it is stopped with an error. `<= 0` disables the limit.
@@ -18,9 +60,22 @@ public struct AgentLoopConfig: Sendable {
     /// Model calls one task may make before it is stopped with an error. A task always makes
     /// its first call. `<= 0` disables the limit.
     public var maxModelCalls: Int
-    /// Length of the cancellable countdown in whole seconds. Zero skips the countdown
-    /// but risky actions still wait for the end of the sentence.
-    public var confirmationSeconds: Int
+    /// How risky actions are confirmed: countdown, manual approval, or skipped.
+    public var riskConfirmationMode: RiskConfirmationMode
+    /// Length of the cancellable countdown in whole seconds. Zero skips the countdown (or indicates
+    /// manual approval mode when `riskConfirmationMode == .manualApproval`), while risky actions
+    /// still wait for the end of the sentence.
+    public var confirmationSeconds: Int {
+        get {
+            switch riskConfirmationMode {
+            case .countdown(let seconds): max(0, seconds)
+            case .manualApproval, .skip: 0
+            }
+        }
+        set {
+            riskConfirmationMode = newValue > 0 ? .countdown(seconds: newValue) : .skip
+        }
+    }
     /// How long "Done", an error, "Stopped" or "Cancelled" stays up before the status returns
     /// to listening.
     public var outcomePause: TimeInterval
@@ -83,6 +138,7 @@ public struct AgentLoopConfig: Sendable {
         maxActions: Int = 25,
         maxModelCalls: Int = 12,
         confirmationSeconds: Int = 3,
+        riskConfirmationMode: RiskConfirmationMode? = nil,
         outcomePause: TimeInterval = 1.2,
         correctionWindow: TimeInterval = 5,
         glanceFreshness: TimeInterval = 0.7,
@@ -105,7 +161,8 @@ public struct AgentLoopConfig: Sendable {
     ) {
         self.maxActions = maxActions
         self.maxModelCalls = maxModelCalls
-        self.confirmationSeconds = confirmationSeconds
+        self.riskConfirmationMode = riskConfirmationMode
+            ?? (confirmationSeconds > 0 ? .countdown(seconds: confirmationSeconds) : .skip)
         self.outcomePause = outcomePause
         self.correctionWindow = correctionWindow
         self.glanceFreshness = glanceFreshness

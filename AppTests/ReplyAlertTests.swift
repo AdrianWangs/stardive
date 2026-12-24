@@ -322,4 +322,51 @@ final class ReplyAlertTests: XCTestCase {
         SessionController.saveAutoMuteWhileActing(false, to: defaults)
         XCTAssertFalse(SessionController.loadAutoMuteWhileActing(from: defaults))
     }
+
+    func testManualApprovalStateDecodingAlertAndPreferenceMigration() throws {
+        // Legacy payload missing requiresManualApproval decodes cleanly to false.
+        let legacyJSON = Data(#"{"phase":"confirming","label":"待确认","heard":"点击 提交订单"}"#.utf8)
+        let decoded = try JSONDecoder().decode(StardiveActivityAttributes.ContentState.self, from: legacyJSON)
+        XCTAssertFalse(decoded.requiresManualApproval)
+
+        let approvalState = StardiveActivityAttributes.ContentState(
+            phase: .confirming,
+            label: "待审批",
+            heard: "提交订单 · ¥38.5",
+            requiresManualApproval: true
+        )
+        let roundTripped = try JSONDecoder().decode(
+            StardiveActivityAttributes.ContentState.self,
+            from: JSONEncoder().encode(approvalState)
+        )
+        XCTAssertTrue(roundTripped.requiresManualApproval)
+
+        let alert = IslandController.resolveAlert(
+            wanted: approvalState,
+            shown: decoded,
+            pendingReply: nil,
+            lastAlertedReplySequence: 0,
+            alertsOnReply: false
+        )
+        XCTAssertEqual(alert.decision?.kind, .approval)
+
+        var reducerState = SessionController.ReplyPresentationState()
+        let presented = SessionController.reduceStatus(
+            AgentStatus(phase: .confirming, label: "Approval Required", detail: "提交订单 · ¥38.5", requiresApproval: true),
+            lastUtterance: "帮我下单",
+            state: &reducerState
+        )
+        XCTAssertTrue(presented.requiresManualApproval)
+        XCTAssertEqual(presented.label, "待审批")
+
+        let suite = "RiskModeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SessionController.loadRiskConfirmationPreference(from: defaults), .countdown)
+        defaults.set(true, forKey: SessionController.PreferenceKey.skipActionCountdowns)
+        XCTAssertEqual(SessionController.loadRiskConfirmationPreference(from: defaults), .skip)
+        SessionController.saveRiskConfirmationPreference(.manualApproval, to: defaults)
+        XCTAssertEqual(SessionController.loadRiskConfirmationPreference(from: defaults), .manualApproval)
+        XCTAssertFalse(defaults.bool(forKey: SessionController.PreferenceKey.skipActionCountdowns))
+    }
 }

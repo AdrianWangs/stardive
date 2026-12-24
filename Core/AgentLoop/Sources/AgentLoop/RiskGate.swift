@@ -28,9 +28,11 @@ enum RiskGate {
         switch action {
         case .tap, .tapPoint, .doubleTap, .longPress:
             guard let target = observation.target(of: action), !isNeverRisky(target),
+                  !isSafeIntermediate(target),
                   let point = observation.point(of: action),
                   let risky = observation.elements(atX: point.x, y: point.y).first(where: { element in
                       !isNeverRisky(element)
+                          && !isSafeIntermediate(element)
                           && (names(of: element).contains { mentions($0, committing) || mentions($0, deleting) }
                               || matchesChinese(element, keywords: chineseCommitting + chineseDeleting))
                   })
@@ -64,11 +66,23 @@ enum RiskGate {
     /// than body content (such as a restaurant title or order history preview).
     private static let maxChineseControlLength = 16
 
-    /// Chinese verbs for final irreversible commits (sending, posting, paying, placing an order).
-    /// Intentionally excludes intermediate checkout steps like "去结算", "选好了", "加入购物车".
+    /// Reversible intermediate Chinese buttons that MUST NOT trigger confirmation (entering cart,
+    /// picking options, navigating into checkout/order-review page, searching, filtering, liking).
+    private static let safeChineseIntermediate: [String] = [
+        "加入购物车", "加购", "选好了", "去结算", "立即购买", "领券购买", "去下单",
+        "搜索", "筛选", "收藏", "点赞", "关注", "浏览", "下一步",
+    ]
+
+    /// Multi-word English intermediate shopping buttons that enter cart/checkout without charging.
+    private static let safeEnglishIntermediate: [[String]] = [
+        ["add", "to", "cart"], ["add", "to", "bag"], ["go", "to", "cart"], ["view", "cart"],
+    ]
+
+    /// Chinese verbs for final irreversible commits (sending, posting, final payment, placing order).
+    /// Intentionally excludes intermediate steps like "去结算", "选好了", "加入购物车", "立即购买".
     private static let chineseCommitting: [String] = [
         "提交订单", "确认订单", "立即支付", "确认支付", "去支付", "立即付款", "确认付款", "去付款",
-        "免密支付", "立即购买", "确认购买", "立即下单", "确认下单", "确认提交",
+        "免密支付", "买单", "确认购买", "立即下单", "确认下单", "确认提交",
         "发送", "发布", "发表", "确认发送", "转账", "确认转账",
     ]
 
@@ -86,11 +100,30 @@ enum RiskGate {
         element.isKey || element.isTextInput || element.isToggle
     }
 
+    private static func isSafeIntermediate(_ element: ScreenElement) -> Bool {
+        let label = element.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return false }
+        // Never exempt an element whose visible label contains an explicit final commit or delete verb.
+        if (chineseCommitting + chineseDeleting).contains(where: { label.contains($0) }) {
+            return false
+        }
+        if label.count <= maxChineseControlLength,
+           safeChineseIntermediate.contains(where: { label == $0 || label.hasPrefix($0) }) {
+            return true
+        }
+        let labelWords = words(in: label)
+        if labelWords.count <= longestControlName, mentions(labelWords, safeEnglishIntermediate) {
+            return true
+        }
+        return false
+    }
+
     private static func commitsOnReturn(_ observation: Observation) -> Bool {
         observation.elements.contains { element in
             let vocabulary = element.isTextInput ? messaging : committing
             let chinese = element.isTextInput ? chineseMessaging : chineseCommitting
             return !element.isToggle
+                && !isSafeIntermediate(element)
                 && (names(of: element).contains { mentions($0, vocabulary) }
                     || matchesChinese(element, keywords: chinese))
         }

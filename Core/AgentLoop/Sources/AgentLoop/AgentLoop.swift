@@ -88,6 +88,8 @@ public actor AgentLoop {
     /// Pieces of work started and not yet finished, the cancelled ones still unwinding included.
     private var unfinishedWork = 0
     private var isCountingDown = false
+    private var isAwaitingManualApproval = false
+    private var approvalWaiter: CheckedContinuation<Bool, Never>?
     private var isWaitingForHelp = false
     private var helpWaiter: CheckedContinuation<Bool, Never>?
     /// The turn that has the phone, or is queued for it, and the assignment it works on.
@@ -160,16 +162,16 @@ public actor AgentLoop {
         }
         // Smart live steering: ignore short fillers/noise while active, but immediately cancel
         // stale in-flight work and steer onto any real user utterance while preserving full context.
-        if config.steersImmediatelyOnSpeech, !isCountingDown, let active = activeTurn,
+        if config.steersImmediatelyOnSpeech, !isCountingDown, !isAwaitingManualApproval, let active = activeTurn,
            let current = assignment, current.id == active.assignmentID {
             guard !Transcript.isActiveTaskFiller(heard) else { return }
             begin(heard, isSpoken: true, at: now)
             return
         }
         // In parallel non-interrupting mode, do not cancel an active turn or in-flight model call
-        // (except during a risky action countdown, which still cancels for safety). Drop short
+        // (except during a risky action confirmation, which still cancels for safety). Drop short
         // filler noise and deliver real utterances to the model on its next decision.
-        if !config.interruptsOnSpeech, !isCountingDown, let active = activeTurn,
+        if !config.interruptsOnSpeech, !isCountingDown, !isAwaitingManualApproval, let active = activeTurn,
            var current = assignment, current.id == active.assignmentID {
             guard !Transcript.isActiveTaskFiller(heard) else { return }
             current.pendingUserMessages.append(heard)
@@ -237,6 +239,9 @@ public actor AgentLoop {
             emit(.listening)
             return
         }
+        if isAwaitingManualApproval {
+            return
+        }
         // Smart live steering: an urgent correction cue on a partial ("不对", "别点", "等等", "stop", "wait")
         // immediately freezes stale in-flight actions while keeping the assignment open for the full sentence.
         if config.steersImmediatelyOnSpeech, activeTurn != nil, assignment?.isSpoken != false {
@@ -272,10 +277,19 @@ public actor AgentLoop {
         glance = Glance(startedAt: now, look: Task { try await self.takeGlance() })
     }
 
-    /// Cancels the countdown before a risky action, which is then never performed, and ends the
-    /// task. Does nothing when no countdown is running.
+    /// Approves the high-risk action currently paused in `.manualApproval` mode so it executes immediately.
+    public func approvePendingConfirmation() {
+        guard isAwaitingManualApproval else { return }
+        isAwaitingManualApproval = false
+        let waiter = approvalWaiter
+        approvalWaiter = nil
+        waiter?.resume(returning: true)
+    }
+
+    /// Cancels a pending countdown or manual approval before a risky action, which is then never
+    /// performed, and ends the task. Does nothing when no confirmation is pending.
     public func cancelPendingConfirmation() {
-        guard isCountingDown else { return }
+        guard isCountingDown || isAwaitingManualApproval else { return }
         dismiss(showing: .halted("Cancelled", detail: lastStatus.detail))
     }
 
@@ -339,6 +353,7 @@ public actor AgentLoop {
         previous?.cancel()
         speechMoved()
         cancelHelpWaiter()
+        cancelApprovalWaiter()
         isCountingDown = false
         unfinishedWork += 1
         work = Task {
@@ -352,6 +367,13 @@ public actor AgentLoop {
         isWaitingForHelp = false
         let waiter = helpWaiter
         helpWaiter = nil
+        waiter?.resume(returning: false)
+    }
+
+    private func cancelApprovalWaiter() {
+        isAwaitingManualApproval = false
+        let waiter = approvalWaiter
+        approvalWaiter = nil
         waiter?.resume(returning: false)
     }
 
@@ -535,9 +557,7 @@ public actor AgentLoop {
             emit(.done(summary))
 
         case .interruptedByRisk(let risk, let pendingAction, let originalAction, let targetLabel, let riskObs):
-            if config.confirmationSeconds > 0 {
-                try await countDown(to: risk)
-            }
+            try await confirmRisk(risk)
             emit(.acting(originalAction, detail: "技能：\(skill.name)"))
             if case .tap = pendingAction {
                 try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
@@ -931,9 +951,7 @@ public actor AgentLoop {
                         if hasPendingUserMessages(for: turn.assignmentID) {
                             return .lookAgain(afterTouching: touchedPhone)
                         }
-                        if config.confirmationSeconds > 0 {
-                            try await countDown(to: risk)
-                        }
+                        try await confirmRisk(risk)
                         preMutationObservation = riskObs
                         emit(.acting(originalAction, detail: heard(in: turn)))
                         if case .tap = pendingAction {
@@ -1014,9 +1032,7 @@ public actor AgentLoop {
                         if hasPendingUserMessages(for: turn.assignmentID) {
                             return .lookAgain(afterTouching: touchedPhone)
                         }
-                        if config.confirmationSeconds > 0 {
-                            try await countDown(to: risk)
-                        }
+                        try await confirmRisk(risk)
                     }
                     announcedRisk = nil
                     preMutationObservation = observation
@@ -1069,9 +1085,7 @@ public actor AgentLoop {
                         if hasPendingUserMessages(for: turn.assignmentID) {
                             return .lookAgain(afterTouching: true)
                         }
-                        if config.confirmationSeconds > 0 {
-                            try await countDown(to: risk)
-                        }
+                        try await confirmRisk(risk)
                     }
                     announcedRisk = nil
                     preMutationObservation = observation
@@ -1138,9 +1152,7 @@ public actor AgentLoop {
                         if hasPendingUserMessages(for: turn.assignmentID) {
                             return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
                         }
-                        if config.confirmationSeconds > 0 {
-                            try await countDown(to: risk)
-                        }
+                        try await confirmRisk(risk)
                     }
                     announcedRisk = nil
                     // Taps that follow in the same reply go to the phone with this one, as
@@ -1491,11 +1503,47 @@ public actor AgentLoop {
         ))
     }
 
+    /// Confirms a risky action according to `config.riskConfirmationMode`: skips immediately,
+    /// runs a cancellable countdown, or pauses until explicit manual approval or cancellation.
+    private func confirmRisk(_ what: String) async throws {
+        switch config.riskConfirmationMode {
+        case .skip:
+            return
+        case .countdown(let seconds):
+            guard seconds > 0 else { return }
+            try await countDown(to: what, seconds: seconds)
+        case .manualApproval:
+            try await waitForManualApproval(of: what)
+        }
+    }
+
+    /// Pauses indefinitely before a high-risk irreversible action until the user taps Approve
+    /// (`approvePendingConfirmation()`) or cancels (`cancelPendingConfirmation()`, `stop()`, or new command).
+    private func waitForManualApproval(of what: String) async throws {
+        try Task.checkCancellation()
+        isAwaitingManualApproval = true
+        emit(.awaitingApproval(what))
+        let approved = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled || !isAwaitingManualApproval {
+                    continuation.resume(returning: false)
+                } else {
+                    approvalWaiter = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelApprovalWaiter() }
+        }
+        isAwaitingManualApproval = false
+        try Task.checkCancellation()
+        guard approved else { throw CancellationError() }
+    }
+
     /// Shows the seconds left, once per second, before a risky action. Throws
     /// `CancellationError` when anything cancels the countdown.
-    private func countDown(to what: String) async throws {
+    private func countDown(to what: String, seconds: Int) async throws {
         isCountingDown = true
-        for secondsLeft in stride(from: config.confirmationSeconds, to: 0, by: -1) {
+        for secondsLeft in stride(from: seconds, to: 0, by: -1) {
             emit(.confirming(what, secondsLeft: secondsLeft))
             try await clock.sleep(seconds: 1)
             try Task.checkCancellation()
@@ -1671,7 +1719,8 @@ public actor AgentLoop {
             if hasPendingUserMessages(for: turn.assignmentID) {
                 return (nil, scrolled)
             }
-            try await onPhone { try await self.phone.perform(.swipe(.up), decidedFrom: latest) }
+            let snapshot = latest
+            try await onPhone { try await self.phone.perform(.swipe(.up), decidedFrom: snapshot) }
             unsettledSince = clock.now()
             lastTouchDrewItsScreen = false
             turn.metrics.actions += 1

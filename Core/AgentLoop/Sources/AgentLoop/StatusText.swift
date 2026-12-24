@@ -72,6 +72,10 @@ extension AgentStatus {
         AgentStatus(phase: .confirming, label: "Confirming", detail: what, countdown: Double(secondsLeft))
     }
 
+    static func awaitingApproval(_ what: String) -> AgentStatus {
+        AgentStatus(phase: .confirming, label: "Approval Required", detail: what, countdown: nil, requiresApproval: true)
+    }
+
     static func waitingForHelp(_ reason: String) -> AgentStatus {
         AgentStatus(phase: .confirming, label: "Needs Help", detail: reason, countdown: nil, waitingForHelp: true)
     }

@@ -5,6 +5,7 @@ import Foundation
 struct IslandAlertDecision: Equatable {
     enum Kind: Equatable {
         case countdown
+        case approval
         case reply
         case help
     }
@@ -65,6 +66,7 @@ final class IslandController {
         lastAlertedReplySequence: Int,
         alertsOnReply: Bool
     ) -> (decision: IslandAlertDecision?, consumedReplySequence: Int?) {
+        let approvalBegan = wanted.requiresManualApproval && shown?.requiresManualApproval != true
         let countdownBegan = wanted.countdown != nil && shown?.countdown == nil
         let helpBegan = wanted.needsHelp && shown?.needsHelp != true
         let latestReplySequence = max(
@@ -72,6 +74,15 @@ final class IslandController {
             wanted.isReply ? wanted.replySequence : 0
         )
         let hasUnalertedReply = latestReplySequence > lastAlertedReplySequence
+
+        if approvalBegan {
+            let decision = IslandAlertDecision(
+                kind: .approval,
+                title: "Siri Auto 待审批",
+                body: wanted.heard.isEmpty ? "高风险操作等待你确认执行。" : wanted.heard
+            )
+            return (decision, hasUnalertedReply ? latestReplySequence : nil)
+        }
 
         if countdownBegan {
             let decision = IslandAlertDecision(
@@ -110,7 +121,7 @@ final class IslandController {
 
     /// Computes how long to wait before sending `wanted`, respecting both ActivityKit's routine
     /// rate throttle and the 5-second AI reply hold window (unless preempted by a new reply,
-    /// high-risk countdown, help request, or error).
+    /// high-risk countdown/approval, help request, or error).
     static func delayBeforeSending(
         wanted: State,
         shown: State?,
@@ -123,11 +134,12 @@ final class IslandController {
         let hasNewReply = (pendingReply?.sequence ?? 0) > lastAlertedReplySequence
             || (wanted.isReply && wanted.replySequence > lastAlertedReplySequence)
         let isUrgentCountdown = wanted.countdown != nil
+        let isManualApproval = wanted.requiresManualApproval
         let isHelp = wanted.needsHelp
         let isError = wanted.phase == .error
         let muteChanged = shown != nil && wanted.isMicMuted != shown?.isMicMuted
 
-        if hasNewReply || isUrgentCountdown || isHelp || isError || muteChanged {
+        if hasNewReply || isUrgentCountdown || isManualApproval || isHelp || isError || muteChanged {
             // Still enforce a tiny 80ms floor so consecutive XPC updates never collide.
             return max(0, 0.08 - now.timeIntervalSince(lastUpdate))
         }
@@ -175,7 +187,7 @@ final class IslandController {
         let muteChanged = state.isMicMuted != wanted?.isMicMuted
         guard state != wanted || pendingReply != nil else { return }
         wanted = state
-        scheduleFlush(preemptIfUrgent: isNewReply || state.countdown != nil || state.needsHelp || state.phase == .error || muteChanged)
+        scheduleFlush(preemptIfUrgent: isNewReply || state.countdown != nil || state.requiresManualApproval || state.needsHelp || state.phase == .error || muteChanged)
     }
 
     func end(showing final: State? = nil) async {
@@ -269,7 +281,7 @@ final class IslandController {
 
         if resolution.decision?.kind == .reply || (stateToSend.isReply && stateToSend.label == "AI 回复" && resolution.consumedReplySequence != nil) {
             replyHoldUntil = lastUpdate.addingTimeInterval(Self.minimumReplyHoldDuration)
-        } else if resolution.decision?.kind == .countdown || resolution.decision?.kind == .help || stateToSend.phase == .error {
+        } else if resolution.decision?.kind == .countdown || resolution.decision?.kind == .approval || resolution.decision?.kind == .help || stateToSend.phase == .error {
             replyHoldUntil = .distantPast
         }
 
@@ -277,7 +289,7 @@ final class IslandController {
         // ahead of a routine follow-up), schedule the follow-up once the hold/rate window clears.
         if self.wanted != shown || pendingReply != nil {
             let muteChanged = self.wanted?.isMicMuted != shown?.isMicMuted
-            scheduleFlush(preemptIfUrgent: pendingReply != nil || self.wanted?.countdown != nil || self.wanted?.needsHelp == true || self.wanted?.phase == .error || muteChanged)
+            scheduleFlush(preemptIfUrgent: pendingReply != nil || self.wanted?.countdown != nil || self.wanted?.requiresManualApproval == true || self.wanted?.needsHelp == true || self.wanted?.phase == .error || muteChanged)
         }
     }
 }
