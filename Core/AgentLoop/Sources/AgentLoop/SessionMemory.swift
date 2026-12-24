@@ -562,7 +562,7 @@ public struct SessionMemory: Sendable, Equatable {
             let isFailure = step.outcome != "ok" && !step.outcome.isEmpty
 
             switch step.action {
-            case .wait, .plan, .note, .needHelp, .saveSkill, .confirm, .say, .done:
+            case .wait, .plan, .note, .needHelp, .loadScriptGuide, .saveSkill, .confirm, .say, .done:
                 index += 1
                 continue
             case .swipe(let direction):
@@ -712,7 +712,7 @@ public struct SessionMemory: Sendable, Equatable {
             return 1
         case .swipe:
             return 1
-        case .wait, .confirm:
+        case .wait, .confirm, .loadScriptGuide:
             return 0
         }
     }

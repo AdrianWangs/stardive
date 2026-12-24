@@ -157,7 +157,8 @@ public struct ActionLineParser: Sendable {
     private static let keywords: Set<String> = [
         "tap", "tap_xy", "tap_text", "scroll_to_text", "double_tap", "long_press",
         "clear_text", "type", "enter", "swipe", "home", "open", "open_url", "wait",
-        "plan", "note", "need_help", "run_script", "script", "save_skill", "confirm", "say", "done",
+        "plan", "note", "need_help", "load_script_guide", "load_script",
+        "run_script", "script", "save_skill", "confirm", "say", "done",
     ]
 
     /// The actions on `line`: the pieces of a split line when there are two or more and every

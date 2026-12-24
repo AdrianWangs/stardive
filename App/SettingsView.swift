@@ -10,7 +10,6 @@ struct SettingsView: View {
     @AppStorage("stardive.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @State private var showingCountdownWarning = false
     @State private var showingActionsPicker = false
-    @State private var showingPlannerPicker = false
     @State private var memoryClearedFeedback = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
 
@@ -29,37 +28,12 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(isOn: $session.dualModelEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("双模型分工")
-                            Text("强推理规划大脑 + 极速执行小脑")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("dual-model-enabled")
-
-                    if session.dualModelEnabled {
-                        Button {
-                            showingPlannerPicker = true
-                        } label: {
-                            modelRowLabel(
-                                title: "规划大脑",
-                                icon: "brain",
-                                value: choiceTitle(session.plannerChoice),
-                                effort: session.actionCatalog.effortPickerState(for: session.plannerChoice, namespace: "planner").compactSummary
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("settings-planner-model")
-                    }
-
                     Button {
                         showingActionsPicker = true
                     } label: {
                         modelRowLabel(
-                            title: session.dualModelEnabled ? "日常执行" : "操作模型",
-                            icon: session.dualModelEnabled ? "bolt.fill" : "cpu",
+                            title: "操作模型",
+                            icon: "cpu",
                             value: choiceTitle(session.actionChoice),
                             effort: session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary
                         )
@@ -76,9 +50,7 @@ struct SettingsView: View {
                 } header: {
                     Text("模型配置")
                 } footer: {
-                    Text(session.dualModelEnabled
-                         ? "复杂规划、卡死救场与汇总自动走「规划大脑」，常规点击和打字由「日常执行」快速接力。"
-                         : "点击行可切换服务商、具体模型与推理深度；语音输入与操作模型相互独立。")
+                    Text("点击行可切换服务商、具体模型与推理深度；单模型全程直跑，速度与上下文更连贯。")
                 }
 
                 Section {
@@ -167,8 +139,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("step-limit")
 
                     Picker("屏幕感知模式", selection: $session.visionPolicy) {
-                        Text("智能按需看图（推荐）").tag(VisionPolicy.onDemand)
-                        Text("始终发送截图").tag(VisionPolicy.always)
+                        Text("始终发送截图（推荐 · 高准确率）").tag(VisionPolicy.always)
+                        Text("智能按需看图").tag(VisionPolicy.onDemand)
                         Text("纯控件树（极速省流）").tag(VisionPolicy.textOnly)
                     }
                     .accessibilityIdentifier("vision-policy")
@@ -359,16 +331,8 @@ struct SettingsView: View {
                 ActionModelPicker(
                     catalog: session.actionCatalog,
                     selection: $session.actionChoice,
-                    title: session.dualModelEnabled ? "日常执行（Fast Actor）" : "操作模型",
+                    title: "操作模型",
                     namespace: ""
-                )
-            }
-            .sheet(isPresented: $showingPlannerPicker) {
-                ActionModelPicker(
-                    catalog: session.actionCatalog,
-                    selection: $session.plannerChoice,
-                    title: "规划大脑（Planner）",
-                    namespace: "planner"
                 )
             }
         }
@@ -412,12 +376,12 @@ struct SettingsView: View {
 
     private var visionPolicyFooter: String {
         switch session.visionPolicy {
-        case .onDemand:
-            "智能按需看图：常规页面仅传精简控件树（更快更省），遇到 H5、无标签图标或点空时自动补发截图。"
         case .always:
-            "始终发送截图：每步均附带截图，适合图片密集型页面。"
+            "始终发送截图（推荐）：每步均附带截图与控件树，复杂页面与图标按钮准确率最高。"
+        case .onDemand:
+            "智能按需看图：常规页面仅传控件树，遇到浏览器、稀疏界面或卡壳时自动补发截图。"
         case .textOnly:
-            "纯控件树：仅在页面无控件时才发图，延迟最低。"
+            "纯控件树：本地跳过截图采集，仅在页面无控件时才补图，延迟最低。"
         }
     }
 

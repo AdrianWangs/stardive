@@ -8,7 +8,6 @@ struct ContentView: View {
     @State private var showingSettings = false
     @State private var showingSkills = false
     @State private var showingActions = false
-    @State private var showingPlanner = false
     @State private var textCommand = ""
     @FocusState private var isTextCommandFocused: Bool
 
@@ -74,28 +73,17 @@ struct ContentView: View {
             ActionModelPicker(
                 catalog: session.actionCatalog,
                 selection: $session.actionChoice,
-                title: session.dualModelEnabled ? "日常执行（Fast Actor）" : "操作模型",
+                title: "操作模型",
                 namespace: ""
-            )
-        }
-        .sheet(isPresented: $showingPlanner) {
-            ActionModelPicker(
-                catalog: session.actionCatalog,
-                selection: $session.plannerChoice,
-                title: "规划大脑（Planner）",
-                namespace: "planner"
             )
         }
         .onChange(of: session.canConfigure) { _, idle in
             if !idle {
                 showingSettings = false
                 showingActions = false
-                showingPlanner = false
             }
         }
         .onChange(of: session.actionChoice) { session.settingsDidChange() }
-        .onChange(of: session.plannerChoice) { session.settingsDidChange() }
-        .onChange(of: session.dualModelEnabled) { session.settingsDidChange() }
         .onChange(of: session.voiceChoice) { session.settingsDidChange() }
     }
 
@@ -167,115 +155,69 @@ struct ContentView: View {
     // MARK: - Compact Pinned Model Strip
 
     private var compactModelBar: some View {
-        VStack(spacing: 0) {
-            if session.dualModelEnabled {
-                Button {
-                    showingPlanner = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "brain")
-                            .font(.caption.weight(.semibold))
+        HStack(spacing: 0) {
+            Button {
+                showingActions = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "cpu")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(compactChoiceTitle(session.actionChoice))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let effort = session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary {
+                        Text(effort)
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                        Text("规划大脑")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
                             .fixedSize()
-                        Spacer(minLength: 6)
-                        Text(compactChoiceTitle(session.plannerChoice))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if let effort = session.actionCatalog.effortPickerState(for: session.plannerChoice, namespace: "planner").compactSummary {
-                            Text(effort)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                                .fixedSize()
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 38)
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("planner-model")
-
-                Divider()
-                    .padding(.leading, 14)
-                    .opacity(0.6)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("action-model")
 
-            HStack(spacing: 0) {
-                Button {
-                    showingActions = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: session.dualModelEnabled ? "bolt.fill" : "cpu")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(compactChoiceTitle(session.actionChoice))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if let effort = session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary {
-                            Text(effort)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                                .fixedSize()
-                        }
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
-                    .contentShape(Rectangle())
+            Rectangle()
+                .fill(hairlineBorder)
+                .frame(width: 0.5, height: 20)
+
+            Menu {
+                Picker("语音输入", selection: $session.voiceChoice) {
+                    VoiceChoiceMenuOptions()
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("action-model")
-
-                Rectangle()
-                    .fill(hairlineBorder)
-                    .frame(width: 0.5, height: 20)
-
-                Menu {
-                    Picker("语音输入", selection: $session.voiceChoice) {
-                        VoiceChoiceMenuOptions()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(session.voiceChoice.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40, maxHeight: 40)
-                    .frame(maxWidth: 158)
-                    .contentShape(Rectangle())
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(session.voiceChoice.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                .accessibilityLabel("语音输入")
-                .accessibilityIdentifier("voice-model")
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40, maxHeight: 40)
+                .frame(maxWidth: 158)
+                .contentShape(Rectangle())
             }
+            .accessibilityLabel("语音输入")
+            .accessibilityIdentifier("voice-model")
         }
         .background(surfaceFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(

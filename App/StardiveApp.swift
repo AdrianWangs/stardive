@@ -35,7 +35,9 @@ struct StardiveApp: App {
         ReplyNotifier.shared.clearNeedHelpRequest()
         ReplyNotifier.shared.clearRiskApprovalRequest()
         Task { @MainActor in
-            await IslandController.endAllOrphanedActivities()
+            let session = SessionController.shared
+            guard !session.isRunning, !session.isStarting else { return }
+            await IslandController.endAllOrphanedActivities(excluding: session.currentIslandActivityID)
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,

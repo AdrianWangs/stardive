@@ -47,6 +47,7 @@ extension Action {
         case .plan: "Planning"
         case .note: "Noting"
         case .needHelp: "Needs Help"
+        case .loadScriptGuide: "Loading Script"
         case .runScript: "Running Script"
         case .saveSkill: "Saving Skill"
         case .confirm: "Confirming"

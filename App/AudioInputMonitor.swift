@@ -89,7 +89,18 @@ final class AudioInputMonitor {
         if recommendation == .shouldResume {
             recover()
         } else {
-            failed("麦克风被系统中断，请点击“开始说话”重新启动。")
+            // Shortcuts/Siri handoffs frequently emit `.shouldNotResume` even after audio focus
+            // is released moments later; try one gentle recovery before giving up.
+            interruptionWatchdog = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, !Task.isCancelled, !self.observers.isEmpty else { return }
+                self.interruptionWatchdog = nil
+                if !AVAudioSession.sharedInstance().isOtherAudioPlaying {
+                    self.recover()
+                } else {
+                    self.failed("麦克风被系统中断，请点击“开始说话”重新启动。")
+                }
+            }
         }
     }
 

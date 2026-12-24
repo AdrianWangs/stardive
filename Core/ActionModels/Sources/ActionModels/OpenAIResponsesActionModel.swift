@@ -153,7 +153,10 @@ public struct OpenAIResponsesActionModel: ActionModel {
 
         var body: [String: JSONValue] = [
             "model": .string(configuration.model),
-            "instructions": .string(ActionPrompt.system(coordinates: configuration.coordinates)),
+            "instructions": .string(ActionPrompt.system(
+                coordinates: configuration.coordinates,
+                includeScriptGuide: request.includeScriptGuide
+            )),
             "input": [
                 [
                     "role": "user",

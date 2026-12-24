@@ -138,7 +138,10 @@ public struct ChatCompletionsActionModel: ActionModel {
             "model": .string(configuration.model),
             "stream": true,
             "messages": [
-                ["role": "system", "content": .string(ActionPrompt.system(coordinates: configuration.coordinates))],
+                ["role": "system", "content": .string(ActionPrompt.system(
+                    coordinates: configuration.coordinates,
+                    includeScriptGuide: request.includeScriptGuide
+                ))],
                 ["role": "user", "content": userContent],
             ],
         ]

@@ -460,9 +460,9 @@ final class SessionSettingsTests: XCTestCase {
         SessionController.saveStepLimit(.steps60, to: defaults)
         XCTAssertEqual(SessionController.loadStepLimit(from: defaults), .steps60)
 
-        XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .onDemand)
-        SessionController.saveVisionPolicy(.always, to: defaults)
         XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .always)
+        SessionController.saveVisionPolicy(.onDemand, to: defaults)
+        XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .onDemand)
         SessionController.saveVisionPolicy(.textOnly, to: defaults)
         XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .textOnly)
     }
@@ -471,22 +471,23 @@ final class SessionSettingsTests: XCTestCase {
     func testMakeLoopConfigReflectsParallelListeningAndLongMemory() {
         let smartDefault = SessionController.makeLoopConfig(
             parallelListening: true,
-            earlyStartWhileSpeaking: true,
+            earlyStartWhileSpeaking: false,
             skipActionCountdowns: false,
             userContext: "  点外卖优先美团  ",
             speechMode: .smartSteer,
             stepLimit: .unlimited,
-            visionPolicy: .onDemand
+            visionPolicy: .always
         )
         XCTAssertEqual(smartDefault.maxActions, 0)
         XCTAssertEqual(smartDefault.maxModelCalls, 0)
         XCTAssertEqual(smartDefault.userContext, "点外卖优先美团")
-        XCTAssertEqual(smartDefault.visionPolicy, .onDemand)
+        XCTAssertEqual(smartDefault.visionPolicy, .always)
         XCTAssertEqual(smartDefault.tapFreshness, 6.0)
-        XCTAssertTrue(smartDefault.settling is SinglePassSettling)
+        XCTAssertTrue(smartDefault.settling is ElementListSettling)
+        XCTAssertFalse(smartDefault.verifiesBeforeDone)
         XCTAssertTrue(smartDefault.steersImmediatelyOnSpeech)
         XCTAssertFalse(smartDefault.interruptsOnSpeech)
-        XCTAssertTrue(smartDefault.startsWhileSpeaking)
+        XCTAssertFalse(smartDefault.startsWhileSpeaking)
         XCTAssertEqual(smartDefault.correctionWindow, 60)
         XCTAssertTrue(smartDefault.preservesMemoryOnScroll)
         XCTAssertEqual(smartDefault.sessionMemoryMaxTurns, 24)

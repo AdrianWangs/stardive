@@ -49,6 +49,8 @@ public enum ActionLine {
         case "note": return textArgument(argument).flatMap { $0.isEmpty ? nil : .note(text: $0) }
         case "need_help", "need-help", "needhelp":
             return textArgument(argument).flatMap { $0.isEmpty ? nil : .needHelp(reason: $0) }
+        case "load_script_guide", "load-script-guide", "load_script", "load-script":
+            return isNote(argument) ? .loadScriptGuide : nil
         case "run_script", "run-script", "runscript":
             return quoted(argument).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .runScript($0) }
         case "script":
@@ -82,6 +84,7 @@ public enum ActionLine {
         case .plan(let steps): "plan \(quote(steps))"
         case .note(let text): "note \(quote(text))"
         case .needHelp(let reason): "need_help \(quote(reason))"
+        case .loadScriptGuide: "load_script_guide"
         case .runScript(let source): "run_script \(quote(source))"
         case .saveSkill(let name, let triggers):
             "save_skill \(quote(name)) \(quote(triggers.joined(separator: "|")))"

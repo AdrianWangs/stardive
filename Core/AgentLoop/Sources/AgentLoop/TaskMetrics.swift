@@ -44,8 +44,6 @@ public struct TaskMetrics: Sendable, Equatable {
     /// phone; nil if none was performed. Negative when that was while the user was still speaking.
     public var firstActionPerformedAfter: TimeInterval?
     public var modelCalls: Int
-    /// How many of `modelCalls` were routed to the optional Planner model in dual-model mode.
-    public var plannerModelCalls: Int
     /// How many of `modelCalls` were made before the utterance ended.
     public var earlyModelCalls: Int
     /// Actions performed on the phone, including one that was in flight when the task was
@@ -68,7 +66,6 @@ public struct TaskMetrics: Sendable, Equatable {
         self.utteranceReceivedAt = utteranceReceivedAt
         self.startedEarlyBy = 0
         self.modelCalls = 0
-        self.plannerModelCalls = 0
         self.earlyModelCalls = 0
         self.actions = 0
         self.totalTime = 0

@@ -41,11 +41,20 @@ final class SpeechPipeline {
     private(set) var lastError = ""
 
     static func requestPermissions() async throws {
-        guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
-        let status = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        try await ensurePermissions(allowPrompt: true)
+    }
+
+    static func ensurePermissions(allowPrompt: Bool) async throws {
+        if allowPrompt {
+            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+            let status = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            }
+            guard status == .authorized else { throw Failure.speechDenied }
+        } else {
+            guard AVAudioApplication.shared.recordPermission == .granted else { throw Failure.microphoneDenied }
+            guard SFSpeechRecognizer.authorizationStatus() == .authorized else { throw Failure.speechDenied }
         }
-        guard status == .authorized else { throw Failure.speechDenied }
     }
 
     func start() throws {

@@ -155,11 +155,27 @@ final class ActionPromptTests: XCTestCase {
 
         let system = ActionPrompt.system()
         XCTAssertTrue(system.contains("tap_text"))
-        XCTAssertTrue(system.contains("scroll_to_text"))
         XCTAssertTrue(system.contains("clear_text"))
         XCTAssertTrue(system.contains("open_url"))
         XCTAssertTrue(system.contains("double_tap"))
         XCTAssertTrue(system.contains("long_press"))
+        XCTAssertTrue(system.contains("load_script_guide"))
+        // Heavy scripting DSL & skill syntax must stay out of the base prompt until loaded on demand.
+        XCTAssertFalse(system.contains("script {"))
+        XCTAssertFalse(system.contains("if_exists"))
+        XCTAssertFalse(system.contains("save_skill"))
+        XCTAssertFalse(system.contains("scroll_to_text"))
+
+        let withScriptGuide = ActionPrompt.system(includeScriptGuide: true)
+        XCTAssertTrue(withScriptGuide.contains("script {"))
+        XCTAssertTrue(withScriptGuide.contains("if_exists"))
+        XCTAssertTrue(withScriptGuide.contains("scroll_to_text"))
+        XCTAssertTrue(withScriptGuide.contains("save_skill"))
+        XCTAssertTrue(withScriptGuide.contains("note \"<fact>\""))
+
+        XCTAssertEqual(ActionLine.parse("load_script_guide"), .loadScriptGuide)
+        XCTAssertEqual(ActionLine.parse("load_script"), .loadScriptGuide)
+        XCTAssertEqual(ActionLine.format(.loadScriptGuide), "load_script_guide")
 
         let textOnlyReq = ModelRequest(instruction: "点外卖", observation: screen, textOnlyMode: true)
         XCTAssertTrue(ActionPrompt.userText(for: textOnlyReq).contains(", no screenshot"))

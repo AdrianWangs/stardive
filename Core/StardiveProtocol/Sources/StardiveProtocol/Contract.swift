@@ -132,6 +132,7 @@ public enum Action: Sendable, Equatable {
     case plan(steps: String)
     case note(text: String)
     case needHelp(reason: String)
+    case loadScriptGuide
     case runScript(String)
     case saveSkill(name: String, triggers: [String])
     case confirm(what: String)
@@ -139,10 +140,10 @@ public enum Action: Sendable, Equatable {
     case done(summary: String)
 
     /// Whether a `PhoneControl` performs this action. Meta-actions (`plan`, `note`, `needHelp`,
-    /// `runScript`, `saveSkill`, `confirm`, `say`, `done`) are handled locally by the loop.
+    /// `loadScriptGuide`, `runScript`, `saveSkill`, `confirm`, `say`, `done`) are handled locally by the loop.
     public var touchesPhone: Bool {
         switch self {
-        case .plan, .note, .needHelp, .runScript, .saveSkill, .confirm, .say, .done: false
+        case .plan, .note, .needHelp, .loadScriptGuide, .runScript, .saveSkill, .confirm, .say, .done: false
         default: true
         }
     }
@@ -227,6 +228,8 @@ public struct ModelRequest: Sendable {
     public var scratchpad: [String] = []
     /// Short recovery hint attached when the loop detects stuck/unchanged screens or failed verification.
     public var recoveryHint: String = ""
+    /// When `true`, appends the local Mini-DSL scripting & skill-saving guide to the system prompt.
+    public var includeScriptGuide: Bool = false
 
     public init(
         instruction: String,
@@ -240,7 +243,8 @@ public struct ModelRequest: Sendable {
         textOnlyMode: Bool = false,
         activePlan: String = "",
         scratchpad: [String] = [],
-        recoveryHint: String = ""
+        recoveryHint: String = "",
+        includeScriptGuide: Bool = false
     ) {
         self.instruction = instruction
         self.observation = observation
@@ -254,6 +258,7 @@ public struct ModelRequest: Sendable {
         self.activePlan = activePlan
         self.scratchpad = scratchpad
         self.recoveryHint = recoveryHint
+        self.includeScriptGuide = includeScriptGuide
     }
 }
 

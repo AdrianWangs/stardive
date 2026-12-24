@@ -143,6 +143,8 @@ extension Observation {
         }
 
         // 4. Interactive element whose label starts with or contains the query (shortest label wins).
+        // Require at least 2 characters for fuzzy substring matching so single characters never mis-tap unrelated buttons.
+        guard needle.count >= 2 else { return nil }
         let interactiveMatches = elements.filter { el in
             guard Self.interactiveControlKinds.contains(el.kind) else { return false }
             let label = normalized(el.label)

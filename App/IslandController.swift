@@ -59,6 +59,10 @@ final class IslandController {
         return activity.activityState == .active
     }
 
+    var currentActivityID: String? {
+        activity?.id
+    }
+
     static func resolveAlert(
         wanted: State,
         shown: State?,
@@ -149,26 +153,35 @@ final class IslandController {
         return max(routineWait, holdWait)
     }
 
-    /// Ends every lingering Live Activity left behind after a force-quit or crash so stale
-    /// "麦克风已暂停" / "已静音" cards never stay frozen on the Dynamic Island or Lock Screen.
-    static func endAllOrphanedActivities() async {
-        for old in Activity<StardiveActivityAttributes>.activities {
+    /// Ends lingering Live Activities left behind after a force-quit or crash (excluding an
+    /// active activity owned by the current session so cold-launch cleanup never kills a fresh one).
+    static func endAllOrphanedActivities(excluding activeID: String? = nil) async {
+        for old in Activity<StardiveActivityAttributes>.activities where old.id != activeID {
             await old.end(nil, dismissalPolicy: .immediate)
         }
     }
 
-    func start(_ state: State) async {
-        // A crash or a force quit can leave an old activity behind.
-        await Self.endAllOrphanedActivities()
+    /// Synchronously requests (or reuses) the Live Activity BEFORE any `await` suspension point,
+    /// which Apple requires for background `AudioRecordingIntent` execution, and cleans up older
+    /// orphaned activities asynchronously afterward.
+    func startImmediate(_ state: State) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             lastError = "灵动岛（实时活动）已关闭，请在系统设置中为 Siri Auto 开启实时活动。"
             return
         }
+        if let existing = activity, existing.activityState == .active {
+            lastError = ""
+            set(state)
+            let keepID = existing.id
+            Task { await Self.endAllOrphanedActivities(excluding: keepID) }
+            return
+        }
         do {
-            activity = try Activity.request(
+            let created = try Activity.request(
                 attributes: StardiveActivityAttributes(startedAt: .now),
                 content: ActivityContent(state: state, staleDate: nil)
             )
+            activity = created
             shown = state
             wanted = state
             isSending = false
@@ -177,9 +190,15 @@ final class IslandController {
             replyHoldUntil = .distantPast
             lastUpdate = .now
             lastError = ""
+            let keepID = created.id
+            Task { await Self.endAllOrphanedActivities(excluding: keepID) }
         } catch {
             lastError = "无法启动灵动岛：\(error.localizedDescription)"
         }
+    }
+
+    func start(_ state: State) async {
+        startImmediate(state)
     }
 
     func set(_ state: State) {

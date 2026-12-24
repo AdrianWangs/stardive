@@ -2,15 +2,17 @@ import AppIntents
 import Foundation
 
 /// Starts a voice session directly in the background via `AudioRecordingIntent` (no foreground
-/// app launch required). iOS keeps the session alive using Background Audio + Dynamic Island Live Activity.
+/// app launch required). Synchronously starts Live Activity + Background Audio and returns immediately
+/// so the Action Button / Shortcuts HUD never times out while iCTRL & speech sockets connect.
 struct StartSessionIntent: AudioRecordingIntent {
     static var title: LocalizedStringResource = "启动 Siri Auto"
     static var description = IntentDescription("在后台静默开启语音聆听与灵动岛，无需打开主界面。")
-    static var openAppWhenRun: Bool = false
+    static var supportedModes: IntentModes = .background
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.start(listening: true, fromBackground: true)
+        await SessionController.shared.startFromBackgroundIntent()
         return .result()
     }
 }
@@ -20,11 +22,12 @@ struct StartSessionIntent: AudioRecordingIntent {
 struct ToggleVoiceSessionIntent: AudioRecordingIntent {
     static var title: LocalizedStringResource = "后台开关 Siri Auto 语音控制"
     static var description = IntentDescription("按一次直接在后台开启语音操控（通过灵动岛运行），再次按下静默停止；不跳转打开 App，适合绑定侧边操作按钮。")
-    static var openAppWhenRun: Bool = false
+    static var supportedModes: IntentModes = .background
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.toggleVoiceSession(fromBackground: true)
+        await SessionController.shared.toggleVoiceSessionFromBackgroundIntent()
         return .result()
     }
 }
@@ -34,7 +37,8 @@ struct ToggleVoiceSessionIntent: AudioRecordingIntent {
 struct RunTextInstructionIntent: AppIntent {
     static var title: LocalizedStringResource = "向 Siri Auto 发送文字指令"
     static var description = IntentDescription("在任意 App 中按下操作按钮弹出文字输入框，输入指令后由 Siri Auto 后台自动执行，无需开麦或切回主界面。")
-    static var openAppWhenRun: Bool = false
+    static var supportedModes: IntentModes = .background
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(
         title: "指令",
@@ -57,7 +61,8 @@ struct RunTextInstructionIntent: AppIntent {
 struct ToggleMicMuteShortcutIntent: AppIntent {
     static var title: LocalizedStringResource = "静音 / 恢复 Siri Auto 麦克风"
     static var description = IntentDescription("在不打断后台任务的情况下，暂停或恢复 Siri Auto 的语音收音。")
-    static var openAppWhenRun: Bool = false
+    static var supportedModes: IntentModes = .background
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {

@@ -46,8 +46,6 @@ final class SessionController: ObservableObject {
         static let autoMuteWhileActing = "autoMuteWhileActing"
         static let voiceProcessingEnabled = "voiceProcessingEnabled"
         static let riskConfirmationMode = "riskConfirmationMode"
-        static let dualModelEnabled = "dualModelEnabled"
-        static let plannerActionModel = "plannerActionModel"
         static let ttsMode = "ttsMode"
         static let ttsRatePreset = "ttsRatePreset"
     }
@@ -403,7 +401,7 @@ final class SessionController: ObservableObject {
     static func loadVisionPolicy(from defaults: UserDefaults = .standard) -> VisionPolicy {
         guard let raw = defaults.string(forKey: PreferenceKey.visionPolicy),
               let policy = VisionPolicy(rawValue: raw) else {
-            return .onDemand
+            return .always
         }
         return policy
     }
@@ -421,7 +419,7 @@ final class SessionController: ObservableObject {
     }
 
     static func loadEarlyStartWhileSpeaking(from defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: PreferenceKey.earlyStartWhileSpeaking) as? Bool ?? true
+        defaults.object(forKey: PreferenceKey.earlyStartWhileSpeaking) as? Bool ?? false
     }
 
     static func saveEarlyStartWhileSpeaking(_ value: Bool, to defaults: UserDefaults = .standard) {
@@ -491,14 +489,19 @@ final class SessionController: ObservableObject {
         userContext: String = "",
         speechMode: SpeechDuringTaskMode? = nil,
         stepLimit: StepLimitOption = .unlimited,
-        visionPolicy: VisionPolicy = .onDemand,
+        visionPolicy: VisionPolicy = .always,
         riskConfirmationMode: RiskConfirmationMode? = nil
     ) -> AgentLoopConfig {
         let resolvedMode = speechMode ?? (parallelListening ? .parallelQueue : .interruptAlways)
         var config = AgentLoopConfig()
         config.maxActions = stepLimit.rawValue
         config.maxModelCalls = stepLimit.rawValue
-        config.settling = SinglePassSettling(delay: 0.22, retryDelay: 0.30)
+        config.settling = ElementListSettling(
+            timeout: 0.90,
+            pollInterval: 0.15,
+            lightweightPolling: true,
+            ignoreTransientDigits: true
+        )
         config.glanceFreshness = 1.5
         config.tapFreshness = 6.0
         config.visionPolicy = visionPolicy
@@ -525,7 +528,7 @@ final class SessionController: ObservableObject {
         config.preservesMemoryOnScroll = true
         config.sessionMemoryMaxTurns = 24
         config.sessionMemoryMaxChars = 3600
-        config.verifiesBeforeDone = true
+        config.verifiesBeforeDone = false
         config.stuckDetectionThreshold = 2
         config.userContext = userContext.trimmingCharacters(in: .whitespacesAndNewlines)
         return config
@@ -535,12 +538,6 @@ final class SessionController: ObservableObject {
     let skillStore = SkillStore.shared
     @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(actionChoice.rawValue, forKey: "actionModel") }
-    }
-    @Published var dualModelEnabled = UserDefaults.standard.bool(forKey: PreferenceKey.dualModelEnabled) {
-        didSet { UserDefaults.standard.set(dualModelEnabled, forKey: PreferenceKey.dualModelEnabled) }
-    }
-    @Published var plannerChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: PreferenceKey.plannerActionModel) ?? "") ?? .automatic {
-        didSet { UserDefaults.standard.set(plannerChoice.rawValue, forKey: PreferenceKey.plannerActionModel) }
     }
     @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
@@ -646,10 +643,12 @@ final class SessionController: ObservableObject {
     private var startup: Task<Void, Error>?
     private var startedAt: Date?
     private var modelName = ""
-    private var plannerModelName = ""
     private var lastTask: TaskMetrics?
     private var log = SessionLog()
+    private var textBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var isManuallyMuted = false
+
+    var currentIslandActivityID: String? { island.currentActivityID }
     private var isAutoMuted = false
     private var isTTSMuted = false
     private var voiceProcessingFallbackTriggered = false
@@ -696,21 +695,106 @@ final class SessionController: ObservableObject {
         if canConfigure { problem = "" }
     }
 
-    /// `listening: false` starts a test session: the microphone runs only to keep the app alive
-    /// in the background, and nothing it picks up is recognised or sent anywhere.
-    /// `fromBackground: true` is used by `AudioRecordingIntent` (Action Button / Shortcuts): it
-    /// starts the Dynamic Island Live Activity and background audio engine immediately before
-    /// network handshakes so iOS keeps the session alive without ever foregrounding the app.
-    func start(listening: Bool = true, fromBackground: Bool = false) async {
+    /// Fast non-blocking startup for `AudioRecordingIntent` (Action Button / Shortcuts).
+    /// Synchronously starts the Dynamic Island Live Activity and Background Audio inside `perform()`
+    /// so iOS returns `.result()` in < 0.2s with zero Shortcuts timeout, then connects iCTRL and
+    /// speech recognition asynchronously in the background.
+    func startFromBackgroundIntent() async {
         guard canConfigure else { return }
-        let runningInBackground = fromBackground || UIApplication.shared.applicationState == .background
+        prepareSessionState(listening: true, logLine: "session started (background intent)")
+
+        // 1. Check microphone permission synchronously (never prompt in background).
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            break
+        case .denied:
+            await failBackgroundIntentStart(Failure.microphoneDenied)
+            return
+        case .undetermined:
+            await failBackgroundIntentStart(Failure.microphoneNeedsForegroundGrant)
+            return
+        @unknown default:
+            break
+        }
+
+        // 2. Validate model & speech credentials synchronously (0ms keychain check) before priming audio.
+        let model: any ActionModel
+        do {
+            model = try makeModel()
+            try prepareSpeech()
+        } catch {
+            await failBackgroundIntentStart(error)
+            return
+        }
+
+        // 3. Synchronously request Live Activity + start background audio BEFORE any `await` so
+        //    Apple's AudioRecordingIntent contract is satisfied immediately and `perform()` can return.
+        island.startImmediate(.init(phase: .thinking, label: "启动中", heard: ""))
+        do {
+            try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
+        } catch {
+            await failBackgroundIntentStart(error)
+            return
+        }
+
+        // 4. Finish iCTRL + speech WebSocket handshakes asynchronously after `perform()` returns.
+        let bgStartup = Task<Void, Error> { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.startup = nil
+                self.isStarting = false
+                self.updateIdleTimer()
+            }
+            do {
+                try Task.checkCancellation()
+                let phone = try await self.connectRunner()
+                try Task.checkCancellation()
+                self.phone = phone
+                let config = Self.makeLoopConfig(
+                    parallelListening: self.parallelListening,
+                    earlyStartWhileSpeaking: self.earlyStartWhileSpeaking,
+                    skipActionCountdowns: self.skipActionCountdowns,
+                    userContext: self.userContext,
+                    speechMode: self.speechDuringTaskMode,
+                    stepLimit: self.stepLimit,
+                    visionPolicy: self.visionPolicy,
+                    riskConfirmationMode: self.riskConfirmationPreference.loopMode
+                )
+                let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: self.log), model: model, config: config)
+                self.loop = loop
+                self.modelName = model.name
+                try await self.startListening(loop: loop, allowPermissionPrompt: false)
+                try Task.checkCancellation()
+                self.follow(loop)
+                self.activateRunningSession(listening: true)
+            } catch {
+                if !Task.isCancelled {
+                    let message = self.describe(error)
+                    self.problem = message
+                    await ReplyNotifier.shared.postReply("无法启动语音控制：\(message)", sequence: -1, silent: false)
+                }
+                await self.teardown()
+                await self.island.end()
+                self.label = "待机"
+            }
+        }
+        self.startup = bgStartup
+    }
+
+    private func failBackgroundIntentStart(_ error: Error) async {
+        let message = describe(error)
+        problem = message
+        isStarting = false
+        updateIdleTimer()
+        await teardown()
+        await island.end()
+        label = "待机"
+        await ReplyNotifier.shared.postReply("无法启动语音控制：\(message)", sequence: -1, silent: false)
+    }
+
+    private func prepareSessionState(listening: Bool, logLine: String) {
         isStarting = true
         updateIdleTimer()
-        defer {
-            startup = nil
-            isStarting = false
-            updateIdleTimer()
-        }
         problem = ""
         utterances = []
         transcript = []
@@ -727,18 +811,51 @@ final class SessionController: ObservableObject {
         requiresManualApproval = false
         sessionUsesSpeech = listening
         mic.setGateMuted(false)
-        log.add(runningInBackground ? "session started (background)" : "session started")
+        log.add(logLine)
         phase = .thinking
         label = "启动中"
         heard = ""
         island.alertsOnReply = replyAlertMode.alertsDynamicIsland
+    }
+
+    private func activateRunningSession(listening: Bool) {
+        isRunning = true
+        updateIdleTimer()
+        monitorInput(listening: listening)
+        startedAt = .now
+        if !island.lastError.isEmpty { problem = island.lastError }
+        meter?.invalidate()
+        meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isRunning else { return }
+                let stats = self.mic.stats
+                self.inputMonitor?.check(buffers: stats.buffers)
+                if self.inputMonitor?.paused == false, self.level != stats.level {
+                    self.level = stats.level
+                }
+            }
+        }
+    }
+
+    /// `listening: false` starts a test session: the microphone runs only to keep the app alive
+    /// in the background, and nothing it picks up is recognised or sent anywhere.
+    func start(listening: Bool = true, fromBackground: Bool = false) async {
+        if fromBackground && listening {
+            await startFromBackgroundIntent()
+            return
+        }
+        guard canConfigure else { return }
+        let runningInBackground = fromBackground || UIApplication.shared.applicationState == .background
+        prepareSessionState(listening: listening, logLine: runningInBackground ? "session started (background)" : "session started")
+        defer {
+            startup = nil
+            isStarting = false
+            updateIdleTimer()
+        }
         let startup = Task {
-            // 1. In background AudioRecordingIntent mode, start the Live Activity FIRST (Apple
-            //    requires it within ~3s) so iOS never suspends the background process.
-            await island.start(.init(phase: .thinking, label: "启动中", heard: ""))
+            island.startImmediate(.init(phase: .thinking, label: "启动中", heard: ""))
             try Task.checkCancellation()
 
-            // 2. Check microphone permission cleanly (avoid blocking on a foreground-only alert in background).
             if runningInBackground {
                 switch AVAudioApplication.shared.recordPermission {
                 case .granted:
@@ -759,21 +876,18 @@ final class SessionController: ObservableObject {
                 }
             }
 
-            // 3. Prime background audio capture immediately when launched from background so the
-            //    `audio` background mode locks in process liveness while connecting to iCTRL.
             if runningInBackground {
                 try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
             }
 
             let model = try makeModel()
-            let plannerModel: (any ActionModel)? = try makePlannerModel(fallback: model)
             if listening { try prepareSpeech() }
             try Task.checkCancellation()
 
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
-            var config = Self.makeLoopConfig(
+            let config = Self.makeLoopConfig(
                 parallelListening: parallelListening,
                 earlyStartWhileSpeaking: earlyStartWhileSpeaking,
                 skipActionCountdowns: skipActionCountdowns,
@@ -783,13 +897,11 @@ final class SessionController: ObservableObject {
                 visionPolicy: visionPolicy,
                 riskConfirmationMode: riskConfirmationPreference.loopMode
             )
-            config.plannerModel = plannerModel
-            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, plannerModel: plannerModel, config: config)
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
             modelName = model.name
-            plannerModelName = plannerModel?.name ?? ""
             if listening {
-                try await startListening(loop: loop)
+                try await startListening(loop: loop, allowPermissionPrompt: !runningInBackground)
             } else {
                 try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
                 log.add("test session: speech is not recognised")
@@ -814,27 +926,14 @@ final class SessionController: ObservableObject {
             return
         }
 
-        isRunning = true
-        updateIdleTimer()
-        monitorInput(listening: listening)
-        startedAt = .now
-        if !island.lastError.isEmpty { problem = island.lastError }
-        meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isRunning else { return }
-                let stats = self.mic.stats
-                self.inputMonitor?.check(buffers: stats.buffers)
-                if self.inputMonitor?.paused == false, self.level != stats.level {
-                    self.level = stats.level
-                }
-            }
-        }
+        activateRunningSession(listening: listening)
     }
 
     func stop() async {
         if let startup {
             startup.cancel()
             await recognizer?.stop()
+            _ = try? await startup.value
             return
         }
         guard isRunning else { return }
@@ -849,14 +948,43 @@ final class SessionController: ObservableObject {
         await island.end()
     }
 
-    /// Action Button / Shortcuts entry: toggles a full voice session on or off (silently in the
-    /// background when invoked via `AudioRecordingIntent`).
-    func toggleVoiceSession(fromBackground: Bool = false) async {
+    /// Action Button / Shortcuts entry: toggles a full voice session on or off immediately without
+    /// blocking `AudioRecordingIntent.perform()` on network handshakes.
+    func toggleVoiceSessionFromBackgroundIntent() async {
         if isRunning || isStarting {
             await stop()
         } else {
-            await start(listening: true, fromBackground: fromBackground)
+            await startFromBackgroundIntent()
         }
+    }
+
+    /// Action Button / Shortcuts entry: toggles a full voice session on or off.
+    func toggleVoiceSession(fromBackground: Bool = false) async {
+        if fromBackground {
+            await toggleVoiceSessionFromBackgroundIntent()
+            return
+        }
+        if isRunning || isStarting {
+            await stop()
+        } else {
+            await start(listening: true, fromBackground: false)
+        }
+    }
+
+    private func beginTextBackgroundTaskIfNeeded() {
+        guard !sessionUsesSpeech, textBackgroundTaskID == .invalid else { return }
+        textBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "SiriAutoTextCommand") { [weak self] in
+            Task { @MainActor in
+                self?.endTextBackgroundTask()
+            }
+        }
+    }
+
+    private func endTextBackgroundTask() {
+        guard textBackgroundTaskID != .invalid else { return }
+        let id = textBackgroundTaskID
+        textBackgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
     }
 
     /// Dispatches a text instruction immediately (from the in-app input bar or Action Button
@@ -866,7 +994,9 @@ final class SessionController: ObservableObject {
     func submitTextInstruction(_ rawText: String) async -> String {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "请输入指令内容" }
+        beginTextBackgroundTaskIfNeeded()
         guard await startTextOnlyIfNeeded(), let loop else {
+            endTextBackgroundTask()
             return problem.isEmpty ? "无法启动文字执行会话，请检查模型配置与 iCTRL Runner 连接。" : problem
         }
         replyState.activeReply = nil
@@ -915,7 +1045,6 @@ final class SessionController: ObservableObject {
 
         let startup = Task {
             let model = try makeModel()
-            let plannerModel: (any ActionModel)? = try makePlannerModel(fallback: model)
             try Task.checkCancellation()
             if UIApplication.shared.applicationState == .active,
                replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
@@ -923,13 +1052,13 @@ final class SessionController: ObservableObject {
                 try Task.checkCancellation()
             }
             if UIApplication.shared.applicationState == .active {
-                await island.start(.init(phase: .thinking, label: "启动中", heard: ""))
+                island.startImmediate(.init(phase: .thinking, label: "启动中", heard: ""))
                 try Task.checkCancellation()
             }
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
-            var config = Self.makeLoopConfig(
+            let config = Self.makeLoopConfig(
                 parallelListening: parallelListening,
                 earlyStartWhileSpeaking: false,
                 skipActionCountdowns: skipActionCountdowns,
@@ -939,11 +1068,9 @@ final class SessionController: ObservableObject {
                 visionPolicy: visionPolicy,
                 riskConfirmationMode: riskConfirmationPreference.loopMode
             )
-            config.plannerModel = plannerModel
-            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, plannerModel: plannerModel, config: config)
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
             modelName = model.name
-            plannerModelName = plannerModel?.name ?? ""
             follow(loop)
         }
         self.startup = startup
@@ -1060,7 +1187,7 @@ final class SessionController: ObservableObject {
                         guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else { return }
                     }
                     try prepareSpeech()
-                    try await startListening(loop: loop)
+                    try await startListening(loop: loop, allowPermissionPrompt: UIApplication.shared.applicationState == .active)
                     guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else {
                         let stale = detachSpeechOnly()
                         await stale?.stop()
@@ -1098,6 +1225,7 @@ final class SessionController: ObservableObject {
         replyHoldTimer?.cancel()
         replyHoldTimer = nil
         replyHoldUntil = .distantPast
+        endTextBackgroundTask()
         speaker.stop()
         muteSyncGeneration += 1
         isManuallyMuted = false
@@ -1173,7 +1301,7 @@ final class SessionController: ObservableObject {
             if listening, !shouldPauseSpeech {
                 self.speechStreamPaused = false
                 try self.prepareSpeech()
-                try await self.startListening(loop: loop)
+                try await self.startListening(loop: loop, allowPermissionPrompt: UIApplication.shared.applicationState == .active)
                 self.isMicMuted = self.isTTSMuted
                 self.mic.setGateMuted(self.isTTSMuted)
                 self.inputMonitor?.suppressWatchdog = false
@@ -1209,20 +1337,6 @@ final class SessionController: ObservableObject {
     /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
         try makeModel(for: actionChoice, namespace: "")
-    }
-
-    /// Builds the optional Planner model and wraps it with automatic fallback to Fast Actor.
-    private func makePlannerModel(fallback actorModel: any ActionModel) throws -> (any ActionModel)? {
-        guard dualModelEnabled else { return nil }
-        let actorEffort = actionCatalog.resolvedEffort(for: actionChoice, namespace: "")
-        let plannerEffort = actionCatalog.resolvedEffort(for: plannerChoice, namespace: "planner")
-        let actorProvider = actionCatalog.provider(for: actionChoice, namespace: "")
-        let plannerProvider = actionCatalog.provider(for: plannerChoice, namespace: "planner")
-        if plannerChoice == actionChoice && plannerEffort == actorEffort && plannerProvider == actorProvider {
-            return nil
-        }
-        let rawPlanner = try makeModel(for: plannerChoice, namespace: "planner")
-        return FallbackActionModel(primary: rawPlanner, secondary: actorModel, rateLimitWindow: 60)
     }
 
     private func makeModel(for choice: ActionChoice, namespace: String = "") throws -> any ActionModel {
@@ -1367,11 +1481,22 @@ final class SessionController: ObservableObject {
            let credentials = try? JSONDecoder().decode(RunnerCredentials.self, from: Data(stored.utf8)) {
             let client = RunnerClient(credentials: credentials)
             do {
-                _ = try await client.call("device_info")
+                _ = try await client.call("device_info", timeout: 5)
                 return client
             } catch RunnerError.unauthorized {
                 // The runner no longer knows this key; pair again below.
                 SecretStore.remove(.runner)
+            } catch RunnerError.unreachable, RunnerError.timeout {
+                // Cold background wake can transiently drop the very first loopback call;
+                // retry this idempotent health check once before failing.
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+                do {
+                    _ = try await client.call("device_info", timeout: 10)
+                    return client
+                } catch RunnerError.unauthorized {
+                    SecretStore.remove(.runner)
+                }
             }
         }
         show(.confirming, "配对中", heard: "请在顶部的 iCTRL 通知中长按并点击“允许”完成配对。")
@@ -1426,9 +1551,9 @@ final class SessionController: ObservableObject {
         return hints
     }
 
-    private func startListening(loop: AgentLoop) async throws {
+    private func startListening(loop: AgentLoop, allowPermissionPrompt: Bool = true) async throws {
         guard let recognizer else {
-            try await SpeechPipeline.requestPermissions()
+            try await SpeechPipeline.ensurePermissions(allowPrompt: allowPermissionPrompt)
             try Task.checkCancellation()
             let appleSpeech = SpeechPipeline()
             self.appleSpeech = appleSpeech
@@ -1664,6 +1789,9 @@ final class SessionController: ObservableObject {
                 break
             }
         }
+        if !sessionUsesSpeech, status.phase == .listening || status.phase == .done || status.phase == .error {
+            endTextBackgroundTask()
+        }
         let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
         if presented.requiresManualApproval {
             let detail = presented.heard
@@ -1839,8 +1967,6 @@ final class SessionController: ObservableObject {
             "audio_buffers": audio.buffers,
             "audio_level": audio.level,
             "model": modelName,
-            "planner_model": plannerModelName,
-            "dual_model_enabled": dualModelEnabled,
             "speech": speechName,
             "speech_during_task_mode": speechDuringTaskMode.rawValue,
             "step_limit": stepLimit.rawValue,

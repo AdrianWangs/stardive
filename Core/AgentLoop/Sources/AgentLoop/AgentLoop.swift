@@ -72,7 +72,6 @@ public actor AgentLoop {
 
     private let phone: any PhoneControl
     private let model: any ActionModel
-    private let plannerModel: (any ActionModel)?
     private let config: AgentLoopConfig
     private let clock: any AgentClock
     private let statusOutput: AsyncStream<AgentStatus>.Continuation
@@ -108,9 +107,6 @@ public actor AgentLoop {
     /// Whether the last thing performed was `open`, which returns only once the app is in front
     /// and its first screen is drawn (see `PhoneControl`): there is nothing left to wait out.
     private var lastTouchDrewItsScreen = false
-    /// When the optional Planner model times out or errors before emitting an action, fall back
-    /// to Fast Actor immediately and skip Planner briefly so subsequent steps never stall repeatedly.
-    private var plannerCooldownUntil: Date?
 
     /// How long after an action the screen may still be moving. A turn that starts this soon
     /// after an action nobody waited out (an interrupted batch, a batch that ended in `done`, a
@@ -120,13 +116,11 @@ public actor AgentLoop {
     public init(
         phone: any PhoneControl,
         model: any ActionModel,
-        plannerModel: (any ActionModel)? = nil,
         config: AgentLoopConfig = .init(),
         clock: any AgentClock = SystemClock()
     ) {
         self.phone = phone
         self.model = model
-        self.plannerModel = plannerModel ?? config.plannerModel
         self.config = config
         self.clock = clock
         self.sessionMemory = SessionMemory(
@@ -201,10 +195,19 @@ public actor AgentLoop {
             corrected.spokenAt = isSpoken ? now : nil
             corrected.endedAt = nil
             corrected.pendingUserMessages.removeAll()
+            if Self.explicitlyRequestsScripting(heard) {
+                corrected.scriptGuideLoaded = true
+            }
             assignment = corrected
         } else {
             assignmentCount += 1
-            assignment = Assignment(id: assignmentCount, spoken: heard, isSpoken: isSpoken, spokenAt: isSpoken ? now : nil)
+            assignment = Assignment(
+                id: assignmentCount,
+                spoken: heard,
+                isSpoken: isSpoken,
+                spokenAt: isSpoken ? now : nil,
+                scriptGuideLoaded: Self.explicitlyRequestsScripting(heard)
+            )
         }
         guard let assignment else { return }
 
@@ -576,8 +579,8 @@ public actor AgentLoop {
 
         case .abortedStuck(let reason), .abortedLimit(let reason), .failed(let reason):
             record(CompletedStep(action: .runScript(skill.source), outcome: "skill fallback: \(reason)"), for: turn.assignmentID)
+            assignment?.scriptGuideLoaded = true
             turn.forceScreenshotNextLook = true
-            turn.needsPlannerModel = true
             turn.pendingRecoveryHint = "saved skill '\(skill.name)' stopped (\(reason)); inspect screenshot and complete the user's request from here"
             try await pursue(&turn)
         }
@@ -609,12 +612,12 @@ public actor AgentLoop {
             case .askAgain where clock.now().timeIntervalSince(lookedAt) <= config.earlyLookLifetime:
                 continue
             case .askAgain, .lookAgain(afterTouching: false):
-                observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+                observation = try await observeScreen(forceScreenshot: turn.forceScreenshotNextLook)
             case .lookAgain(afterTouching: true) where lastTouchDrewItsScreen:
-                observation = try await observeAfterLaunch()
+                observation = try await observeAfterLaunch(forceScreenshot: turn.forceScreenshotNextLook)
                 unsettledSince = nil
             case .lookAgain(afterTouching: true):
-                observation = try await settledLook()
+                observation = try await settledLook(forceScreenshot: turn.forceScreenshotNextLook)
             }
             if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
             if turn.metrics.actions > performed {
@@ -623,7 +626,6 @@ public actor AgentLoop {
                     turn.unchangedScreenStreak += 1
                     if config.stuckDetectionThreshold > 0, turn.unchangedScreenStreak >= config.stuckDetectionThreshold {
                         turn.forceScreenshotNextLook = true
-                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen; inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
                     }
                 } else if !before.sameControls(as: observation) {
@@ -640,13 +642,13 @@ public actor AgentLoop {
     /// Reads the screen after `open` or `open_url`. If the freshly launched app is still on a
     /// cold-start black/splash frame (`elements.isEmpty`), retries briefly (up to 2 times) so the
     /// first real UI tree loads before calling the cloud model.
-    private func observeAfterLaunch() async throws -> Observation {
-        var observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+    private func observeAfterLaunch(forceScreenshot: Bool = false) async throws -> Observation {
+        var observation = try await observeScreen(forceScreenshot: forceScreenshot)
         guard observation.elements.isEmpty else { return observation }
         for delay in [0.45, 0.75] {
             try await clock.sleep(seconds: delay)
             try Task.checkCancellation()
-            observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+            observation = try await observeScreen(forceScreenshot: forceScreenshot)
             if !observation.elements.isEmpty { break }
         }
         return observation
@@ -661,11 +663,17 @@ public actor AgentLoop {
     }
 
     /// Waits for the screen to stop changing and returns a look at it.
-    private func settledLook() async throws -> Observation {
-        let look = try await onPhone {
-            try await self.config.settling.settledLook(phone: self.phone, clock: self.clock)
+    private func settledLook(forceScreenshot: Bool = false) async throws -> Observation {
+        let look: Observation
+        if config.visionPolicy == .textOnly && !forceScreenshot {
+            try await settle()
+            look = try await observeScreen(forceScreenshot: false)
+        } else {
+            look = try await onPhone {
+                try await self.config.settling.settledLook(phone: self.phone, clock: self.clock)
+            }
+            unsettledSince = nil
         }
-        unsettledSince = nil
         return look
     }
 
@@ -751,6 +759,7 @@ public actor AgentLoop {
         turn.forceScreenshotNextLook = false
         let recoveryHint = turn.pendingRecoveryHint
         turn.pendingRecoveryHint = ""
+        let includeScriptGuide = assignment.scriptGuideLoaded || Self.explicitlyRequestsScripting(requestInstruction)
         let request = ModelRequest(
             instruction: requestInstruction,
             observation: sendObservation,
@@ -763,111 +772,32 @@ public actor AgentLoop {
             textOnlyMode: omittedScreenshot,
             activePlan: assignment.activePlan,
             scratchpad: assignment.scratchpad,
-            recoveryHint: recoveryHint
+            recoveryHint: recoveryHint,
+            includeScriptGuide: includeScriptGuide
         )
-        let selected = selectModel(
-            for: assignment,
-            turn: turn,
-            early: early,
-            recoveryHint: recoveryHint
-        )
-        turn.needsPlannerModel = false
-        turn.lastBatchCollectedNotes = false
         turn.metrics.modelCalls += 1
-        if selected.isPlanner { turn.metrics.plannerModelCalls += 1 }
         if early { turn.metrics.earlyModelCalls += 1 }
-        let actionsBeforeCall = turn.metrics.actions
-        let call = ModelCall(model: selected.model, request: request)
+        let call = ModelCall(model: model, request: request)
         // The request stops when the loop stops reading the reply early, and at the moment the
         // turn is interrupted, even if an action is in flight on the phone just then.
         defer { call.cancel() }
-        do {
-            return try await withTaskCancellationHandler {
-                try await carryOut(call.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
-            } onCancel: {
-                call.cancel()
-            }
-        } catch {
-            // Architectural resilience: if the optional Planner timed out or failed BEFORE touching
-            // the phone, never crash the task — cool down Planner for 60s and seamlessly fall back
-            // to the Fast Actor right away.
-            guard selected.isPlanner,
-                  !(error is CancellationError),
-                  !Task.isCancelled,
-                  turn.metrics.actions == actionsBeforeCall else {
-                throw error
-            }
-            plannerCooldownUntil = clock.now().addingTimeInterval(60)
-            let fallbackCall = ModelCall(model: model, request: request)
-            defer { fallbackCall.cancel() }
-            return try await withTaskCancellationHandler {
-                try await carryOut(fallbackCall.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
-            } onCancel: {
-                fallbackCall.cancel()
-            }
+        return try await withTaskCancellationHandler {
+            try await carryOut(call.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
+        } onCancel: {
+            call.cancel()
         }
     }
 
-    /// Selects between the optional Planner model ("brain") and Fast Actor model ("cerebellum").
-    /// When `plannerModel == nil`, always returns the primary single model unchanged.
-    private func selectModel(
-        for assignment: Assignment,
-        turn: Turn,
-        early: Bool,
-        recoveryHint: String
-    ) -> (model: any ActionModel, isPlanner: Bool) {
-        guard let plannerModel else { return (model, false) }
-        // Never spend slower Planner latency while the user is still speaking an unfinished sentence,
-        // or while Planner is cooling down after a timeout/failure.
-        if early { return (model, false) }
-        if let cooldown = plannerCooldownUntil, clock.now() < cooldown {
-            return (model, false)
-        }
-
-        // 1) Stuck recovery, verification failure, or script abort/limit takeover -> Planner.
-        if turn.needsPlannerModel
-            || !recoveryHint.isEmpty
-            || (config.stuckDetectionThreshold > 0 && turn.unchangedScreenStreak >= config.stuckDetectionThreshold) {
-            return (plannerModel, true)
-        }
-
-        // 2) Cross-page synthesis right after a script/batch collected fresh notes -> Planner ONCE
-        // (never sticky across every subsequent routine tap).
-        if turn.lastBatchCollectedNotes && assignment.scratchpad.count >= 2 {
-            return (plannerModel, true)
-        }
-
-        // 3) First non-early round ONLY for genuinely analytical/comparison/batch planning goals
-        // when no plan exists yet. Routine everyday commands start immediately on Fast Actor.
-        let nonEarlyCalls = turn.metrics.modelCalls - turn.metrics.earlyModelCalls
-        if nonEarlyCalls == 0 && assignment.activePlan.isEmpty && Self.isComplexPlanningInstruction(assignment.instruction) {
-            return (plannerModel, true)
-        }
-
-        // 4) Routine page clicks, scrolling, typing, popup dismissal, and everyday commands -> Fast Actor.
-        return (model, false)
-    }
-
-    private static func isComplexPlanningInstruction(_ raw: String) -> Bool {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return false }
-        let lower = text.lowercased()
-        let complexKeywords = [
-            "对比", "比较", "最便宜", "最划算", "性价比", "筛选", "总结", "汇总", "整理",
-            "找一家", "挑一家", "选一家", "依次", "分别", "规划", "攻略", "批量", "多页",
-            "compare", "cheapest", "best deal", "summarize", "summary", "collect", "across",
-            "plan ", "multiple", "each ", "all of",
-        ]
-        return complexKeywords.contains(where: { lower.contains($0) })
-    }
-
-    private static func isSynthesisInstruction(_ raw: String) -> Bool {
+    /// Auto-loads the local Mini-DSL scripting & skill guide when the user explicitly requests
+    /// scripting, loops, batch collection, or saving a reusable skill.
+    private static func explicitlyRequestsScripting(_ raw: String) -> Bool {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let synthesisKeywords = [
-            "对比", "比较", "最便宜", "最划算", "性价比", "总结", "汇总", "整理", "哪家", "哪个最",
-            "推荐", "选最", "挑最", "compare", "cheapest", "best", "summarize", "summary", "which one",
+        guard !lower.isEmpty else { return false }
+        let keywords = [
+            "脚本", "循环", "重复执行", "保存技能", "存为技能", "记住这个流程", "批量采集",
+            "script", "save skill", "repeat ",
         ]
-        return synthesisKeywords.contains { lower.contains($0) }
+        return keywords.contains(where: { lower.contains($0) })
     }
 
     /// Performs a reply's actions in order, each against `observation`, until the reply ends,
@@ -987,6 +917,10 @@ public actor AgentLoop {
                     turn.forceScreenshotNextLook = true
                     turn.unchangedScreenStreak = 0
                     return .lookAgain(afterTouching: false)
+                case .loadScriptGuide:
+                    assignment?.scriptGuideLoaded = true
+                    record(CompletedStep(action: action, outcome: "script guide loaded"), for: turn.assignmentID)
+                    return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
                 case .runScript(let source):
                     if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
                         throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
@@ -1019,9 +953,6 @@ public actor AgentLoop {
                             initialObservation: beforeScriptObservation,
                             limits: resolvedLimits
                         )
-                    }
-                    if !scriptResult.collectedNotes.isEmpty {
-                        turn.lastBatchCollectedNotes = true
                     }
                     for note in scriptResult.collectedNotes {
                         assignment?.appendNote(note)
@@ -1069,19 +1000,16 @@ public actor AgentLoop {
                     case .abortedStuck(let reason):
                         record(CompletedStep(action: action, outcome: "aborted: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
-                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script aborted (\(reason)); inspect screenshot for popups, list end, or alternate entry"
                         return .lookAgain(afterTouching: false)
                     case .abortedLimit(let reason):
                         record(CompletedStep(action: action, outcome: "limit: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
-                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script hit safety limit (\(reason)); review scratchpad notes and continue or finish"
                         return .lookAgain(afterTouching: false)
                     case .failed(let reason):
                         record(CompletedStep(action: action, outcome: "failed: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
-                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script stopped (\(reason)); inspect screenshot and decide next step"
                         return .lookAgain(afterTouching: false)
                     }
@@ -1430,7 +1358,7 @@ public actor AgentLoop {
         switch action {
         case .done, .say, .needHelp, .runScript, .saveSkill, .confirm, .type, .clearText, .enter, .openURL:
             return true
-        case .wait, .swipe, .home, .plan, .note:
+        case .wait, .swipe, .home, .plan, .note, .loadScriptGuide:
             return false
         case .open(let app):
             if Transcript.isCompleteUnambiguousChineseApp(app, in: heard) { return false }
@@ -1747,21 +1675,19 @@ public actor AgentLoop {
         }
         // Screen changed (e.g. after open/tap): allow a short transition settle, then poll tree-only.
         if unsettledSince != nil && !lastTouchDrewItsScreen {
-            try await clock.sleep(seconds: 0.20)
+            try await clock.sleep(seconds: 0.18)
             try Task.checkCancellation()
         }
         var latest = try await onPhone { try await self.phone.observe(includeImage: false) }
         if let hit = latest.bestMatch(forText: label) {
             return (hit, latest)
         }
-        // Retry briefly in case the new page is still loading its controls.
-        for _ in 0..<2 {
-            try await clock.sleep(seconds: 0.25)
-            try Task.checkCancellation()
-            latest = try await onPhone { try await self.phone.observe(includeImage: false) }
-            if let hit = latest.bestMatch(forText: label) {
-                return (hit, latest)
-            }
+        // One brief retry in case the new page is still loading its controls.
+        try await clock.sleep(seconds: 0.22)
+        try Task.checkCancellation()
+        latest = try await onPhone { try await self.phone.observe(includeImage: false) }
+        if let hit = latest.bestMatch(forText: label) {
+            return (hit, latest)
         }
         return nil
     }
@@ -1932,6 +1858,17 @@ public actor AgentLoop {
     /// otherwise a new observation. When the loop acted on the phone a moment ago and never
     /// waited for the result, the screen may still be moving, so no glance is trusted and the
     /// new observation is taken after settling.
+    /// Reads the screen respecting `visionPolicy`: in `.textOnly` mode skips JPEG capture unless
+    /// forced or the screen reports zero visible elements.
+    private func observeScreen(forceScreenshot: Bool = false) async throws -> Observation {
+        let wantImage = config.visionPolicy != .textOnly || forceScreenshot
+        let seen = try await onPhone { try await self.phone.observe(includeImage: wantImage) }
+        if !wantImage, seen.elements.isEmpty {
+            return try await onPhone { try await self.phone.observe(includeImage: true) }
+        }
+        return seen
+    }
+
     private func firstLook() async throws -> Observation {
         let glance = await collectGlance()
         try Task.checkCancellation()
@@ -1943,7 +1880,7 @@ public actor AgentLoop {
             // a second) is no older than one made now would be.
             return glance.seen
         }
-        return try await onPhone { try await self.phone.observe(includeImage: true) }
+        return try await observeScreen()
     }
 
     /// Takes the glance, if there is one, waiting for it to finish so that two requests to the
@@ -1956,7 +1893,11 @@ public actor AgentLoop {
 
     private func takeGlance() async throws -> (seen: Observation, finishedAt: Date) {
         defer { isGlancing = false }
-        let seen = try await phone.observe(includeImage: true)
+        let wantImage = config.visionPolicy != .textOnly
+        var seen = try await phone.observe(includeImage: wantImage)
+        if !wantImage, seen.elements.isEmpty {
+            seen = try await phone.observe(includeImage: true)
+        }
         return (seen, clock.now())
     }
 }
@@ -1986,6 +1927,8 @@ private struct Assignment {
     var recordedHistoryCount = 0
     /// Finished user utterances captured in parallel while a turn on this assignment is active.
     var pendingUserMessages: [String] = []
+    /// Whether the on-demand Mini-DSL scripting & skill guide has been loaded for this assignment.
+    var scriptGuideLoaded = false
     /// When the last turn ended; nil while one is running.
     var endedAt: Date?
 
@@ -2045,10 +1988,6 @@ private struct Turn: Sendable {
     var pendingRecoveryHint = ""
     /// Most recent Mini-DSL script that completed cleanly in this turn (for skill saving).
     var lastSuccessfulScript: String?
-    /// When `true`, forces routing the next cloud model call to the optional Planner model.
-    var needsPlannerModel = false
-    /// True right after a script collected visible text notes into the scratchpad for cross-page synthesis.
-    var lastBatchCollectedNotes = false
 }
 
 /// A look at the screen taken while the user was still speaking.
