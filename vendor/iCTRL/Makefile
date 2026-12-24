@@ -152,6 +152,11 @@ ipa: build
 	@# build-for-testing embeds a .dSYM inside the app; it is debug-symbol data,
 	@# not needed at runtime, and bloats the IPA (~3MB). Strip it before packaging.
 	@find "$(BUILD_DIR)/$(RUNNER_APP)" -name "*.dSYM" -exec rm -rf {} + 2>/dev/null || true
+	@echo "📐 Declaring UILaunchScreen on Runner for native device geometry..."
+	@# Without UILaunchScreen, iOS runs XCTRunner in 320x480 compatibility mode.
+	@PLIST="$(BUILD_DIR)/$(RUNNER_APP)/Info.plist"; \
+	/usr/libexec/PlistBuddy -c "Delete :UILaunchScreen" "$$PLIST" 2>/dev/null || true; \
+	/usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$$PLIST"
 	@echo "🔗 Registering ictrl:// URL scheme..."
 	@PLIST="$(BUILD_DIR)/$(RUNNER_APP)/Info.plist"; \
 	/usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$$PLIST" 2>/dev/null || true; \

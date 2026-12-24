@@ -33,7 +33,7 @@ struct LogListView: View {
 
             Section {
                 if files.isEmpty {
-                    Text("No logs yet.")
+                    Text("暂无日志。")
                         .foregroundColor(.secondary)
                 }
 
@@ -45,7 +45,7 @@ struct LogListView: View {
                             HStack {
                                 Text(Self.title(for: url))
                                 if url == AppLog.shared.fileURL {
-                                    Text("current")
+                                    Text("当前")
                                         .font(.caption2)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(Capsule().fill(Color.accentColor.opacity(0.15)))
@@ -58,7 +58,7 @@ struct LogListView: View {
                         }
                     }
                     .swipeActions {
-                        Button("Share") { shareURL = ShareItem(url: url) }
+                        Button("分享") { shareURL = ShareItem(url: url) }
                             .tint(.blue)
                     }
                 }
@@ -66,7 +66,7 @@ struct LogListView: View {
                 Text(L10n.t(.appLogsSection))
             }
         }
-        .navigationTitle("Logs")
+        .navigationTitle(L10n.t(.logsLabel))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -75,26 +75,26 @@ struct LogListView: View {
                         Button {
                             shareURL = ShareItem(url: current)
                         } label: {
-                            Label("Share current log", systemImage: "square.and.arrow.up")
+                            Label("分享当前日志", systemImage: "square.and.arrow.up")
                         }
                     }
                     Button(role: .destructive) {
                         confirmClear = true
                     } label: {
-                        Label("Delete all logs", systemImage: "trash")
+                        Label("删除全部日志", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
             }
         }
-        .confirmationDialog("Delete all logs?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Delete All", role: .destructive) {
+        .confirmationDialog("确定删除全部日志？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("全部删除", role: .destructive) {
                 AppLog.removeAll()
                 files = AppLog.allFiles()
             }
         } message: {
-            Text("This removes every saved run, including the current one.")
+            Text("这将移除所有已保存的运行日志，包括当前会话的日志。")
         }
         .sheet(item: $shareURL) { item in
             ShareSheet(items: [item.url])
@@ -126,7 +126,7 @@ private struct LogDetailView: View {
 
     var body: some View {
         ScrollView {
-            Text(text.isEmpty ? "(empty)" : text)
+            Text(text.isEmpty ? "（空）" : text)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
@@ -143,7 +143,7 @@ private struct LogDetailView: View {
         }
         .sheet(isPresented: $showShare) { ShareSheet(items: [url]) }
         .onAppear {
-            text = (try? String(contentsOf: url, encoding: .utf8)) ?? "(unreadable)"
+            text = (try? String(contentsOf: url, encoding: .utf8)) ?? "（无法读取）"
         }
     }
 }

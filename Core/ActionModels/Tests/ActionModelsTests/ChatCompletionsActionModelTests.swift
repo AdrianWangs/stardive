@@ -92,7 +92,7 @@ final class ChatCompletionsActionModelTests: XCTestCase {
                 XCTAssertEqual(provider["allow_fallbacks"] as? Bool, true)
                 XCTAssertNil(provider["order"])
                 XCTAssertTrue(model.configuration.sendsScreenshot)
-                XCTAssertEqual(model.configuration.coordinates, id == "google/gemini-3.5-flash" ? .normalized1000 : .points)
+                XCTAssertEqual(model.configuration.coordinates, ModelCoordinates.preferred(forModelID: id), id)
             }
         }
     }
@@ -323,6 +323,28 @@ final class ChatCompletionsActionModelTests: XCTestCase {
         XCTAssertLessThan(y, 0)
         XCTAssertEqual(normalized.toScreen(.tapPoint(x: 905, y: 144), width: 440, height: 956),
                        .tapPoint(x: 398, y: 138))
+    }
+
+    func testNormalized1000PreferredForNormalizedVisionModelFamilies() {
+        for id in ["google/gemini-3.5-flash", "google/gemini-3.8-flash", "qwen/qwen3-vl-235b", "qwen/qwen3.5-35b-a3b",
+                   "qwen/qwen4-35b-a3b", "z-ai/glm-4.6v", "z-ai/glm-5.3-flash", "thudm/glm-4.5v",
+                   "bytedance-seed/seed-1.6-flash", "bytedance/ui-tars-1.5-7b"] {
+            XCTAssertEqual(ChatCompletionsActionModel.openRouterModel(id: id, apiKey: key).configuration.coordinates,
+                           .normalized1000, id)
+        }
+        for id in ["deepseek/deepseek-v4.1-flash-1214", "openai/gpt-6.1-terra", "anthropic/claude-opus-5.5"] {
+            XCTAssertEqual(ChatCompletionsActionModel.openRouterModel(id: id, apiKey: key).configuration.coordinates,
+                           .points, id)
+        }
+    }
+
+    func testUserTextShowsKeyboardTopBoundaryInPointsAndNormalizedSpace() {
+        let iphone17Pro = Observation(jpeg: nil, width: 402, height: 874, elements: [],
+                                      appBundleID: "com.apple.mobilenotes", keyboardVisible: true, keyboardTop: 540)
+        let pointsText = ActionPrompt.userText(for: .init(instruction: "Type hi", observation: iphone17Pro), coordinates: .points)
+        XCTAssertTrue(pointsText.contains("Screen: 402x874 points, app com.apple.mobilenotes, keyboard up (y>=540)"), pointsText)
+        let normText = ActionPrompt.userText(for: .init(instruction: "Type hi", observation: iphone17Pro), coordinates: .normalized1000)
+        XCTAssertTrue(normText.contains("keyboard up (y>=618)"), normText)
     }
 
     private func failure(of model: ChatCompletionsActionModel) async -> Error? {

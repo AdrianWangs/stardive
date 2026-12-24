@@ -18,17 +18,23 @@ enum LocalCommand: Equatable {
     case scrollDown
     /// Reveal content further up the page.
     case scrollUp
+    /// Clear session memory and reset task context.
+    case clearMemory
 
     init?(utterance: String) {
         switch Self.normalised(utterance) {
-        case "stop", "stop it", "cancel", "cancel it", "cancel that", "never mind", "nevermind":
+        case "stop", "stop it", "cancel", "cancel it", "cancel that", "never mind", "nevermind",
+             "停止", "停", "停下", "取消", "算了", "别动":
             self = .stop
-        case "home", "go home":
+        case "home", "go home", "回桌面", "返回桌面", "回到桌面", "主屏幕", "回主页":
             self = .home
-        case "scroll down":
+        case "scroll down", "往下滑", "向下滑", "下滑", "往下滚":
             self = .scrollDown
-        case "scroll up":
+        case "scroll up", "往上滑", "向上滑", "上滑", "往上滚":
             self = .scrollUp
+        case "clear memory", "reset memory", "new task",
+             "清除记忆", "清空记忆", "重置记忆", "忘记刚才", "新任务", "重新开始":
+            self = .clearMemory
         default:
             return nil
         }

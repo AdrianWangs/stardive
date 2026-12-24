@@ -218,6 +218,227 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(AgentLoopConfig().maxModelCalls, 12)
     }
 
+    func testZeroLimitsAllowUnlimitedActionsAndModelCallsAndForwardUserContext() async {
+        let h = Harness(screen: Screens.calculator) {
+            $0.maxActions = 0
+            $0.maxModelCalls = 0
+            $0.userContext = "口味：微辣，不吃香菜"
+        }
+        // Exceed default limits (15 calls, 30 taps) — must finish cleanly without Step Limit.
+        for _ in 0..<14 {
+            h.model.reply(.tap(element: 2), .tap(element: 3))
+        }
+        h.model.reply(.tap(element: 2), .tap(element: 3), .done(summary: "All done"))
+
+        await h.say("run long workflow")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 15)
+        XCTAssertEqual(h.phone.performed.values.count, 30)
+        XCTAssertEqual(h.model.requests.values.first?.userContext, "口味：微辣，不吃香菜")
+        XCTAssertEqual(h.statusLines.suffix(2), ["done Done|All done", "listening Listening"])
+    }
+
+    func testCrossPageTapTextBatchRunsLocallyInOneModelCall() async {
+        let meituanHome = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "外卖", ""),
+            ("Button", "酒店", ""),
+            ("Button", "电影", ""),
+            ("Button", "团购", ""),
+            ("StaticText", "推荐", ""),
+            ("StaticText", "附近好店", ""),
+        ]))
+        let waimaiPage = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("SearchField", "搜索商家或美食", ""),
+            ("Button", "美食", ""),
+            ("Button", "饮品", ""),
+            ("Button", "超市", ""),
+            ("StaticText", "满减优惠", ""),
+            ("StaticText", "附近热销", ""),
+        ]))
+        let h = Harness(screen: Screens.home) {
+            $0.visionPolicy = .onDemand
+            $0.settling = SinglePassSettling(delay: 0.05)
+        }
+        h.phone.react { action in
+            switch action {
+            case .open(let app) where app == "美团": return meituanHome
+            case .tap(element: 1): return waimaiPage
+            default: return nil
+            }
+        }
+        // ONE single cloud model reply chains open -> tap_text "外卖" -> tap_text "搜索" -> type -> enter -> done!
+        h.model.reply(
+            .open(app: "美团"),
+            .tapText(label: "外卖"),
+            .tapText(label: "搜索"),
+            .type(text: "麻辣烫"),
+            .enter,
+            .done(summary: "已搜索麻辣烫")
+        )
+
+        await h.say("帮我打开美团搜麻辣烫")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 1, "entire multi-page flow completed in 1 cloud model call")
+        XCTAssertEqual(h.phone.performed.values, [
+            .open(app: "美团"),
+            .tap(element: 1),
+            .tap(element: 1),
+            .type(text: "麻辣烫"),
+            .enter,
+        ])
+        XCTAssertEqual(h.statusLines.suffix(2), ["done Done|已搜索麻辣烫", "listening Listening"])
+    }
+
+    func testTapTextNotFoundForcesScreenshotOnRecoveryAndOnDemandVisionSkipsRichScreens() async {
+        let richHome = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "外卖", ""),
+            ("Button", "酒店", ""),
+            ("Button", "电影", ""),
+            ("Button", "团购", ""),
+            ("StaticText", "推荐", ""),
+            ("StaticText", "附近好店", ""),
+        ]))
+        let h = Harness(screen: richHome) {
+            $0.visionPolicy = .onDemand
+            $0.settling = SinglePassSettling(delay: 0.05)
+        }
+        // Call 0 runs on richHome (text-only: jpeg == nil!) and tries tap_text for a missing popup/label.
+        h.model.reply(.tapText(label: "不存在的按钮"))
+        // Call 1 MUST receive screenshot (jpeg != nil) because tap_text missed!
+        h.model.reply(.done(summary: "看到了弹窗"))
+
+        await h.say("点进去")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 2)
+        XCTAssertNil(h.model.requests.values[0].observation.jpeg, "rich screen omits screenshot in onDemand mode")
+        XCTAssertNotNil(h.model.requests.values[1].observation.jpeg, "failed tap_text forces screenshot on recovery")
+        XCTAssertTrue(h.model.requests.values[1].history.last?.outcome.contains("not found") == true)
+    }
+
+    func testOnDemandVisionAlwaysAttachesScreenshotForBrowsersAndVisualQuestions() async {
+        let safariScreen = Screens.screen(app: "com.apple.mobilesafari", Screens.column([
+            ("Button", "Back", ""),
+            ("Button", "Forward", ""),
+            ("Button", "Share", ""),
+            ("TextField", "Address", ""),
+            ("StaticText", "Page", ""),
+            ("StaticText", "Info", ""),
+        ]))
+        let hSafari = Harness(screen: safariScreen) { $0.visionPolicy = .onDemand }
+        hSafari.model.reply(.done(summary: "Looked"))
+        await hSafari.say("点登录")
+        await hSafari.backToListening()
+        XCTAssertNotNil(hSafari.model.requests.values[0].observation.jpeg, "browsers always include screenshot")
+
+        let richApp = Screens.screen(app: "com.example.shop", Screens.column([
+            ("Button", "A", ""), ("Button", "B", ""), ("Button", "C", ""),
+            ("StaticText", "D", ""), ("StaticText", "E", ""), ("StaticText", "F", ""),
+        ]))
+        let hVisual = Harness(screen: richApp) { $0.visionPolicy = .onDemand }
+        hVisual.model.reply(.done(summary: "Red"))
+        await hVisual.say("这张图片是什么颜色")
+        await hVisual.backToListening()
+        XCTAssertNotNil(hVisual.model.requests.values[0].observation.jpeg, "visual questions always include screenshot")
+    }
+
+    func testFakeSearchBarAutoFocusAllowsContinuousSearchBatchInOneModelCall() async {
+        // Real Chinese app pattern: tapping Button "搜索商家" navigates to a search screen with keyboard up!
+        let fakeSearchHome = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "搜索商家或美食", ""),
+            ("Button", "外卖", ""),
+            ("Button", "酒店", ""),
+            ("StaticText", "推荐", ""),
+            ("StaticText", "美食", ""),
+            ("StaticText", "优惠", ""),
+        ]))
+        let searchInputPage = Screens.screen(app: "com.meituan.imeituan", keyboardVisible: true, Screens.column([
+            ("TextField", "麻辣烫", ""),
+            ("Button", "搜索", ""),
+        ]))
+        let h = Harness(screen: Screens.home) {
+            $0.visionPolicy = .onDemand
+            $0.settling = SinglePassSettling(delay: 0.05)
+        }
+        h.phone.react { action in
+            switch action {
+            case .open(let app) where app == "美团": return fakeSearchHome
+            case .tap(element: 1): return searchInputPage
+            default: return nil
+            }
+        }
+        h.model.reply(
+            .open(app: "美团"),
+            .tapText(label: "搜索"),
+            .clearText,
+            .type(text: "汉堡"),
+            .enter,
+            .done(summary: "已搜索汉堡")
+        )
+
+        await h.say("美团重新搜汉堡")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 1, "fake search button -> clear_text -> type -> enter ran in 1 model call")
+        XCTAssertEqual(h.phone.performed.values, [
+            .open(app: "美团"),
+            .tap(element: 1),
+            .clearText,
+            .type(text: "汉堡"),
+            .enter,
+        ])
+    }
+
+    func testScrollToTextAndMultiSpecBatchRunLocallyInOneModelCall() async {
+        let page1 = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("StaticText", "店铺首页", ""),
+            ("Button", "热门套餐", ""),
+            ("Button", "配菜", ""),
+            ("Button", "饮料", ""),
+            ("StaticText", "满减", ""),
+            ("StaticText", "月售999", ""),
+        ]))
+        let page2 = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "番茄锅", ""),
+            ("Button", "招牌骨汤麻辣烫", ""),
+            ("Button", "微辣", ""),
+            ("Button", "不要香菜", ""),
+            ("Button", "选好了", ""),
+            ("StaticText", "¥28", ""),
+        ]))
+        let h = Harness(screen: page1) {
+            $0.visionPolicy = .onDemand
+            $0.settling = SinglePassSettling(delay: 0.05)
+        }
+        h.phone.react { action in
+            if case .swipe(.up) = action { return page2 }
+            return nil
+        }
+        // Single cloud reply: locally scrolls to find "招牌骨汤麻辣烫", then taps "微辣" -> "不要香菜" -> "选好了"!
+        h.model.reply(
+            .scrollToText(label: "招牌骨汤麻辣烫"),
+            .tapText(label: "微辣"),
+            .tapText(label: "不要香菜"),
+            .tapText(label: "选好了"),
+            .done(summary: "已选好规格")
+        )
+
+        await h.say("帮我找到招牌骨汤麻辣烫选微辣不要香菜")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 1, "scroll_to_text + 3 spec taps all completed in 1 cloud model call")
+        XCTAssertEqual(h.phone.performed.values, [
+            .swipe(.up),
+            .tap(element: 2),
+            .tap(element: 3),
+            .tap(element: 4),
+            .tap(element: 5),
+        ])
+        XCTAssertTrue(h.model.requests.values[0].textOnlyMode, "rich screen flagged textOnlyMode = true")
+    }
+
     // MARK: Failures
 
     func testAModelErrorEndsTheTaskAndTheLoopStaysUsable() async {
@@ -349,5 +570,34 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(metrics.actions, 2)
         XCTAssertEqual(metrics.totalTime, 3.1, accuracy: 0.001)
         XCTAssertEqual(metrics.modelTimings, [FakeModel.timing, FakeModel.timing])
+    }
+
+    func testOpenRetriesWhenFreshlyLaunchedAppStartsWithBlankSplashFrame() async {
+        let h = Harness()
+        let wechat = Observation(
+            jpeg: Data([0xFF, 0xD8]),
+            width: 402,
+            height: 874,
+            elements: [
+                ScreenElement(index: 1, kind: "Button", label: "搜索", x: 320, y: 60, width: 44, height: 44),
+            ],
+            appBundleID: "com.tencent.xin"
+        )
+        h.phone.react { action in
+            guard action == .open(app: "微信") else { return nil }
+            h.phone.queue(elements: [[]])
+            return wechat
+        }
+        h.model.reply(.open(app: "微信"))
+        h.model.reply(.done(summary: "微信已打开"))
+
+        await h.say("打开微信")
+        await h.backToListening()
+
+        XCTAssertEqual(h.model.requests.count, 2)
+        XCTAssertEqual(h.model.requests.values[1].observation.appBundleID, "com.tencent.xin")
+        XCTAssertEqual(h.model.requests.values[1].observation.elements.map(\.label), ["搜索"],
+                       "retries past the blank cold-launch frame so the model receives real elements")
+        XCTAssertEqual(h.phone.looks.values, [true, true, true])
     }
 }

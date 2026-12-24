@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` and `type.check_existing`.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points`, `observe`, and `type.check_existing`.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import Foundation
@@ -58,6 +58,18 @@ struct RPCMethodRegistry {
                 RPCParamDef(name: "visible_only", type: "boolean", required: false, description: "Return ONLY nodes intersecting the screen, plus their ancestor path. Use on long/infinitely-scrolling lists (chat lists, feeds, timelines): such a list keeps far more rows in the tree than are on screen — measured 91% offscreen on a WeChat chat list — and those offscreen rows exhaust max_elements before the visible ones are reached, so the response truncates while still missing what you can see. This returns the CURRENT VIEWPORT only: to see more, scroll (page{direction:'down'}) and read again, or use scroll_to_element to jump to a known item. Omit it when you need to reason about content just offscreen — scroll_to_element needs the full tree. Cuts payload and node count sharply; cuts TIME only modestly, since a container's frame doesn't bound its children in a recycling list so every node is still visited."),
             ],
             returns: "{source: the tree as text, truncated, total_returned, max_children_used, timing:{fetch_ms,render_ms}, coordinate_space:'points', channel:{ax_coverage, recommended:'tree'|'ocr', why} for THIS screen, hint}. Includes visible overlay windows automatically. AUTOMATIC OCR FALLBACK: when the accessibility tree returns NO on-screen content (common on chat lists and feeds), the response also carries ocr_items[] — same keys as find_element, each tagged source:'ocr', tap via tap{x:center_x,y:center_y} — plus ocr_count, ocr_timing and ocr_reason explaining why. viewport_warning / sparse_hint flag a tree that is present but suspect."
+        ),
+        RPCMethodDef(
+            name: "observe",
+            description: "Stardive addition. Fast atomic screen observation: returns the visible bounded accessibility tree, keyboard state, and (when include_image is true) a JPEG screenshot in one RPC, skipping scroll_position, automatic OCR, and extra settle captures.",
+            params: [
+                RPCParamDef(name: "include_image", type: "boolean", required: false, description: "Default true. Include a base64 JPEG screenshot captured atomically with the element tree."),
+                RPCParamDef(name: "scale", type: "number", required: false, description: "Screenshot pixels-per-point (default 1.0, max 3.0)."),
+                RPCParamDef(name: "quality", type: "number", required: false, description: "JPEG quality 0.1-1.0 (default 0.5)."),
+                RPCParamDef(name: "max_depth", type: "number", required: false, description: "Max tree depth (default 40)."),
+                RPCParamDef(name: "max_children", type: "number", required: false, description: "Explicit max children per node (defaults to fast adaptive 50)."),
+            ],
+            returns: "{source, bundle_id, keyboard, point_width, point_height, data?, format?, pixel_width?, pixel_height?, scale?, device_scale?, timing}"
         ),
         RPCMethodDef(
             name: "screen_text",
@@ -434,6 +446,8 @@ struct RPCMethodRegistry {
         "cli_binary",          // GET /skill/clients/cli — static aarch64-musl client
         "nearby_discovery",    // Bonjour over peer-to-peer Wi-Fi (AWDL) on port+1, when turned on
         "drag_path",           // drag{points:[{x,y},...]} — one finger through waypoints, no lift at corners
+        "tap_points",          // tap_points{points:[[x,y],...]} — fast bare synthesized tap sequence
+        "fast_observe",        // observe{include_image, scale, quality} — fast atomic tree + screenshot read
     ]
 
     static func generateSchemaDocument() -> [String: Any] {

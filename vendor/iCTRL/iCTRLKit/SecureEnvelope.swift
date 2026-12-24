@@ -1,3 +1,6 @@
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: optimizes PRF-CTR keystream XOR.
+// Every change to this file is described in vendor/VENDORED.md.
+
 import CryptoKit
 import Foundation
 
@@ -54,14 +57,25 @@ enum SecureEnvelope {
 
     /// PRF-CTR stream cipher: keystream_i = HMAC-SHA256(key, nonce || be32(i)).
     static func keystreamXOR(key: Data, nonce: Data, data: Data) -> Data {
-        var stream = Data(capacity: data.count + 32)
+        // Pre-absorb the HMAC key once and XOR in place to avoid thousands of per-block
+        // SymmetricKey/Data allocations on screenshot and observation replies.
+        let keyed = HMAC<SHA256>(key: SymmetricKey(data: key))
+        var output = [UInt8](data)
+        var block = [UInt8](nonce) + [0, 0, 0, 0]
         var counter: UInt32 = 0
-        while stream.count < data.count {
-            var be = counter.bigEndian
-            stream.append(hmac(key, nonce + Data(bytes: &be, count: 4)))
+        var offset = 0
+        while offset < output.count {
+            withUnsafeBytes(of: counter.bigEndian) { block.replaceSubrange(nonce.count..., with: $0) }
+            var mac = keyed
+            mac.update(data: block)
+            let end = min(offset + 32, output.count)
+            mac.finalize().withUnsafeBytes { stream in
+                for i in offset..<end { output[i] ^= stream[i - offset] }
+            }
+            offset = end
             counter += 1
         }
-        return Data(zip(data, stream).map { $0 ^ $1 })
+        return Data(output)
     }
 
     static func be64(_ value: UInt64) -> Data {

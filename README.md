@@ -20,6 +20,39 @@
 
 Stardive is a voice agent that runs on your iPhone. Tell it what you want to do and it taps, types and swipes across apps. The Dynamic Island shows what it heard and what it's doing.
 
+## Siri Auto 优化版说明（基于 Stardive 的深度增强 Fork）
+
+本仓库基于 [DanielOu1208/stardive](https://github.com/DanielOu1208/stardive) 进行深度优化，面向中文真机日常使用（实测适配 iPhone 17 Pro / iOS 27），核心改进如下：
+
+### 1. 精准点击、机型适配与第三方输入法防错位
+- **原生分辨率与坐标系修正（`vendor/iCTRL`）**：为 Runner 注入 `UILaunchScreen` 避免 320×480 兼容模式缩放；在横竖屏切换时实时校验 `pointSize` 并向触摸合成透传 `interfaceOrientation`；控件框改用 `lround` 四舍五入减少像素截断偏移；允许 1pt 逻辑尺寸舍入误差（适配 iPhone 17 Pro 402×874）。
+- **第三方输入法偏移修复**：改进 `SoftKeyboardTyper` 对微信输入法/搜狗/百度/Gboard 等键盘扩展安全区偏移的计算与 `Button` 按键识别，降低打字与点选错位。
+
+### 2. 极速低延迟与按需视觉（VisionPolicy）
+- **原子级屏幕读取 `observe`**：在 iCTRL 新增 `observe` RPC（自动协商 `fast_observe` 能力），单次调用即可返回可见控件树、键盘状态与直出 JPEG 截图，跳过 PNG 往返编解码及冗余 OCR/滚动诊断；客户端与服务端加密封包均采用预计算 HMAC 密钥流原地 XOR 加速。
+- **按需发图 + 控件树智能裁剪**：新增视觉策略（默认「按需发图」/ 可选「始终发图」/「极速纯文本」）。常规页面仅发送纯文本控件树（超过 90 个节点时优先保留全部可交互控件与原始编号），遇到无控件树、视觉依赖指令或操作恢复时自动附带低体积 JPEG 截图（`quality: 0.42`）。
+- **更激进的结算与中文 App 秒开**：优化 `SinglePassSettling`（`0.22s / 0.30s`）与缓存新鲜度；内置常用中文 App Bundle ID 表（微信、美团、美团外卖、支付宝、淘宝、小红书、抖音、高德、滴滴等）0ms 直启，跳过阻塞式在线 App Store 查询；App 冷启动黑屏首帧自动本地重试，并对面容 ID 应用锁场景给出明确提醒避免死循环等待。
+
+### 3. 多步连续批操作（本地串行执行）
+- 新增 `tap_text`、`scroll_to_text`、`clear_text`、`open_url`、`double_tap`、`long_press` 动作，并支持多开关连点、连续 `swipe` 翻页及假搜索框自动聚焦恢复（`ensureTextInputReady`）。
+- 可预测的跨页流程（例如 `open "美团" → tap_text "外卖" → tap_text "搜索" → type "麻辣烫" → enter`）可在一次模型回复中本地毫秒级连续完成，大幅减少云端往返；若遇意外弹窗或目标缺失则立即安全停止并附带截图交回模型决策。
+
+### 4. 多渠道大模型接入 & 分模型推理深度
+- **动作模型支持 4 大渠道**：OpenRouter（扩充多款高性价比模型目录）、OpenAI 官方 API、**ChatGPT 订阅 OAuth 直连（Codex Responses API）**、Google Gemini 官方 API。
+- **语音识别扩充**：除 Soniox / Apple Speech / OpenRouter 外，新增 OpenAI（Realtime / 录音转写）与 Gemini 语音识别渠道。
+- **分模型推理深度（`ReasoningEffortProfile`）**：按不同模型能力动态展示可选推理深度档位（关闭/极低/低/中/高/超高），并在服务端拒绝不支持档位时自动降级避免 HTTP 400。
+
+### 5. 并行语音监听、智能纠偏、长记忆与防拒答
+- **前后台并行 + 智能纠偏（Smart Steer）**：后台执行任务期间前台持续监听，自动忽略“嗯/好的”等语气词；听到“不对/别点/等等”等纠偏词立刻冻结当前动作，完整指令实时注入当前上下文纠正方向。
+- **无限步数与长任务自动压缩**：默认移除强制步骤上限（设置中可选不限 / 30 / 60 / 100 步），长任务自动压缩历史步骤并保留跨轮 `SessionMemory` 会话记忆。
+- **我的上下文与偏好 + 中文风控门禁**：支持持久化保存常用地址、忌口、预算和个人规则并自动注入 Prompt；放开外卖/购物/打车等已安装 App 的正常操作流程，仅在最终「提交订单 / 立即支付 / 去支付 / 免密支付 / 确认删除」等不可逆中文动作前触发确认倒计时。
+
+### 6. 全中文界面、Siri Auto 图标、常亮与 AI 回复展示
+- **全面汉化与品牌焕新**：主界面、设置页、灵动岛、状态文案及 iCTRL 关键视图全面中文化；展示名更新为 **Siri Auto** 并更换极简扁平图标（保留原 Bundle ID 与 `stardive://` URL Scheme 以无缝继承本地配置）。
+- **防息屏常亮 & 回复可见性优化**：语音会话期间自动保持屏幕常亮；AI `say` 回复支持 4 种提示方式（灵动岛主动展开 / 顶部通知横幅显示全文 / 两者同时 / 静默），序列化灵动岛更新并保证至少 5 秒停留，同时在主界面新增 AI 回复气泡列表。
+
+---
+
 <table>
   <tr>
     <td width="33%" align="center" valign="top">

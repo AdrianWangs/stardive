@@ -18,4 +18,24 @@ final class ContractTests: XCTestCase {
         XCTAssertFalse(Action.say(text: "It is 7 degrees").touchesPhone)
         XCTAssertFalse(Action.done(summary: "Sent").touchesPhone)
     }
+
+    func testModelRequestDefaultsAndContextFields() {
+        let observation = Observation(jpeg: nil, width: 440, height: 956, elements: [])
+        let minimal = ModelRequest(instruction: "Open Settings", observation: observation)
+        XCTAssertEqual(minimal.history, [])
+        XCTAssertFalse(minimal.sentenceUnfinished)
+        XCTAssertEqual(minimal.sessionMemory, [])
+        XCTAssertEqual(minimal.pendingUserMessages, [])
+
+        let full = ModelRequest(
+            instruction: "Reply to Bob",
+            observation: observation,
+            history: [CompletedStep(action: .open(app: "Messages"))],
+            sentenceUnfinished: true,
+            sessionMemory: ["[Earlier] Checked price -> $249"],
+            pendingUserMessages: ["Send it to Alice instead"]
+        )
+        XCTAssertEqual(full.sessionMemory, ["[Earlier] Checked price -> $249"])
+        XCTAssertEqual(full.pendingUserMessages, ["Send it to Alice instead"])
+    }
 }

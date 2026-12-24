@@ -56,6 +56,30 @@ fallback, `clear` and `submit` are unchanged.
 defaults it to true, and `iCTRLUITests/ActionHandler.swift` gates the lookup. Update both
 Stardive and the runner: older runners ignore the option and still perform the query.
 
+## `observe` (fast atomic read), geometry, keyboard & latency improvements
+
+- **Atomic `observe` RPC (`fast_observe` capability)**: `ActionHandler.swift`, `iCTRLUITests.swift`,
+  and `RPCMethod.swift` add an `observe` method that captures the visible bounded accessibility
+  tree, keyboard state, and optional JPEG screenshot in one RPC using fast direct capture
+  (`captureFastImage`, avoiding `XCUIScreen.main.screenshot().image`'s PNG round-trip) while
+  skipping `scroll_position`, automatic Vision OCR, and extra settle captures. `RunnerClient`
+  auto-negotiates `fast_observe` from `device_info.capabilities` and falls back cleanly on older
+  runners.
+- **Screen geometry & orientation**: `Makefile` injects `UILaunchScreen` into the runner's
+  `Info.plist` so it runs at native device geometry rather than 320x480 compatibility mode;
+  `ActionHandler.swift` guards `pointSize` against invalid/landscape compatibility sizes and
+  refreshes it when image orientation changes; `FastActionHandler.swift` and
+  `XCTestPrivate-Bridging-Header.h` pass `interfaceOrientation` for landscape touch synthesis;
+  `ForegroundApp.m` rounds element frames with `lround` instead of truncating toward zero.
+- **Third-party keyboard & typing fixes**: `SoftKeyboardTyper.swift` handles safe-area/inset
+  size differences when translating keyboard extension local frames to screen coordinates, adds a
+  post-pass host-origin check, and includes keyboard `Button` action keys; `ActionHandler.swift`
+  widens `keyboardTop`/`shallowKeyboardTop` depth to 12, skips empty-string synthesis on
+  submit-only `enter`, skips unused `keyboardWarningAfterType` when `check_existing: false`, and
+  tightens `keyboardReturns()` polling.
+- **Envelope encryption**: `iCTRLKit/SecureEnvelope.swift` pre-absorbs the HMAC key once and XORs
+  in place, matching `RunnerClient`'s `Envelope.keystreamXOR`.
+
 ## Signed builds
 
 Xcode can select a provisioning profile that disappears before it gets embedded in the

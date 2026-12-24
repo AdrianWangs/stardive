@@ -96,6 +96,8 @@ final class DebugServer {
             await session.inject(partial: String(decoding: request.body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         case ("POST", "/cancel"):
             await session.cancelConfirmation()
+        case ("POST", "/clear-memory"):
+            await session.clearMemory()
         default:
             break
         }

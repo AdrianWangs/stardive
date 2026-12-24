@@ -315,5 +315,15 @@ final class TranscriptTests: XCTestCase {
         XCTAssertTrue(Transcript.endsInside("open Google Translate", name: "Google Translate"))
         XCTAssertFalse(Transcript.endsInside("open Google Translate and", name: "Google Translate"))
         XCTAssertFalse(Transcript.endsInside("", name: "Maps"))
+        XCTAssertTrue(Transcript.endsInside("打开谷歌", name: "谷歌翻译"))
+        XCTAssertFalse(Transcript.endsInside("打开微信发消息", name: "谷歌翻译"))
+    }
+
+    func testChineseEarlyStartTriggersWithoutSpaces() {
+        XCTAssertFalse(Transcript.hasEnoughForEarlyStart("打开"))
+        XCTAssertTrue(Transcript.hasEnoughForEarlyStart("打开微信"))
+        XCTAssertTrue(Transcript.hasEnoughForEarlyStart("打开计算器算一下"))
+        XCTAssertFalse(Transcript.hasEnoughForEarlyStart("open"))
+        XCTAssertTrue(Transcript.hasEnoughForEarlyStart("open maps"))
     }
 }

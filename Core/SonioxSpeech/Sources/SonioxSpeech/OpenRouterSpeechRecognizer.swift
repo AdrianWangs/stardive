@@ -6,9 +6,17 @@ public actor OpenRouterSpeechRecognizer: SpeechRecognizing {
         case scribeLive = "elevenlabs/scribe-v3-live"
         case scribeRealtime = "elevenlabs/scribe-v2-realtime"
         case whisperTurbo = "openai/whisper-large-v3-turbo"
+        case gptTranscribe = "openai/gpt-transcribe"
         case transcribeMini = "openai/gpt-4o-mini-transcribe"
-        case nova = "deepgram/nova-3"
+        case gpt4oTranscribe = "openai/gpt-4o-transcribe"
+        case qwenAsrFlash = "qwen/qwen-audio-3.1-asr-flash"
+        case stepAudioAsr = "stepfun/stepaudio-3-asr-max"
+        case scribeV3 = "elevenlabs/scribe-v3"
         case scribe = "elevenlabs/scribe-v2"
+        case voxtralMini31 = "mistralai/voxtral-mini-transcribe-3-1"
+        case nova = "deepgram/nova-3"
+        case geminiTranscribe = "google/gemini-3.5-transcribe"
+        case maiTranscribe = "microsoft/mai-transcribe-2.5"
 
         public var isLive: Bool { self == .scribeLive || self == .scribeRealtime }
     }

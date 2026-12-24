@@ -66,7 +66,22 @@ public struct ChatCompletionsActionModel: ActionModel {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.timeoutIntervalForRequest = configuration.timeout
         sessionConfiguration.timeoutIntervalForResource = configuration.timeout
+        sessionConfiguration.waitsForConnectivity = false
+        sessionConfiguration.httpMaximumConnectionsPerHost = 4
         self.init(configuration, session: URLSession(configuration: sessionConfiguration))
+    }
+
+    /// Pre-warms TCP and TLS to the model endpoint's origin so the first turn does not pay
+    /// a cold handshake. Best-effort: errors are ignored.
+    public func warmUp() async {
+        guard var components = URLComponents(url: configuration.endpoint, resolvingAgainstBaseURL: false) else { return }
+        components.path = "/"
+        components.query = nil
+        components.fragment = nil
+        guard let origin = components.url else { return }
+        var request = URLRequest(url: origin, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        _ = try? await session.data(for: request)
     }
 
     /// Uses `session` for requests; tests pass one with a stub protocol.

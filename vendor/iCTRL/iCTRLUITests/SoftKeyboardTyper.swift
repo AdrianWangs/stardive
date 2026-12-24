@@ -1,3 +1,6 @@
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: improves keyboard extension coordinate offset translation and button-key handling.
+// Every change to this file is described in vendor/VENDORED.md.
+
 import XCTest
 
 /// Types by tapping the on-screen keyboard instead of sending key events.
@@ -52,31 +55,84 @@ final class SoftKeyboardTyper {
 
     /// The keys on screen, in screen coordinates.
     ///
-    /// A keyboard extension (Gboard) reports frames relative to its own
-    /// window. Its root shows up as a child the size of its host, at (0, 0)
-    /// while the host sits further down: from there on the host's origin is
-    /// added.
+    /// A keyboard extension (WeType, Sogou, Baidu, Gboard, etc.) often reports frames
+    /// relative to its own window. Its root shows up as a child at (0, 0) inside a
+    /// bottom-anchored host whose width/height may differ slightly from the host due
+    /// to safe-area or candidate-bar insets. Translate into screen coordinates and
+    /// sanity-check against the host origin so keys never land near the top of the screen.
     func readKeys() -> [Key] {
         let t0 = CACurrentMediaTime()
         guard let root = ForegroundApp.boundedSnapshot(forBundleID: bundleId, maxDepth: 80, maxChildren: 200)
                 as? NSObject else { return [] }
+        let rootFrame = (root.value(forKey: "frame") as? NSValue)?.cgRectValue ?? .zero
         var keys: [Key] = []
-        // (node, offset to screen coordinates, parent's frame as reported)
-        var stack: [(NSObject, CGPoint, CGRect)] = [(root, .zero, .null)]
+        var keyboardHostOrigin: CGPoint?
+        // (node, offset to screen coordinates, parent's frame as reported, insideKeyboard)
+        var stack: [(NSObject, CGPoint, CGRect, Bool)] = [(root, .zero, .null, false)]
         let keyType = XCUIElement.ElementType.key.rawValue
-        while let (node, offset, parentRaw) = stack.popLast() {
+        let buttonType = XCUIElement.ElementType.button.rawValue
+        let keyboardType = XCUIElement.ElementType.keyboard.rawValue
+        while let (node, offset, parentRaw, inKeyboard) = stack.popLast() {
             let raw = (node.value(forKey: "frame") as? NSValue)?.cgRectValue ?? .zero
+            let elemType = (node.value(forKey: "elementType") as? NSNumber)?.uintValue ?? 0
+            let label = node.value(forKey: "label") as? String ?? ""
+            let ident = node.value(forKey: "identifier") as? String ?? ""
+            let lowerIdent = ident.lowercased()
+            let isHost = elemType == keyboardType
+                || lowerIdent == "inputview" || lowerIdent.contains("inputview")
+                || lowerIdent.contains("uiremotekeyboard") || lowerIdent.contains("uiinputsethost")
+            let nowInKeyboard = inKeyboard || isHost
+            if isHost, raw.minY >= max(100, rootFrame.height * 0.25), raw.height >= 120 {
+                if keyboardHostOrigin == nil || raw.minY < keyboardHostOrigin!.y {
+                    keyboardHostOrigin = raw.origin
+                }
+            }
             var off = offset
-            if !parentRaw.isNull, raw.origin == .zero, parentRaw.origin != .zero,
-               abs(raw.width - parentRaw.width) < 1, abs(raw.height - parentRaw.height) < 1 {
-                off = CGPoint(x: offset.x + parentRaw.minX, y: offset.y + parentRaw.minY)
+            if !parentRaw.isNull, parentRaw.origin != .zero, raw.width > 0, raw.height > 0 {
+                let exactMatch = raw.origin == .zero
+                    && abs(raw.width - parentRaw.width) < 1 && abs(raw.height - parentRaw.height) < 1
+                // Also handle keyboard extension roots whose height/width differs from the host
+                // due to home-indicator safe area, candidate bar, or floating keyboard insets.
+                let localInsetMatch = off == .zero
+                    && parentRaw.minY >= 100
+                    && (raw.origin == .zero || raw.minY < parentRaw.minY - 40)
+                    && raw.width <= parentRaw.width + 2 && raw.height <= parentRaw.height + 2
+                    && raw.width >= parentRaw.width * 0.5 && raw.height >= parentRaw.height * 0.4
+                if exactMatch || localInsetMatch {
+                    off = CGPoint(x: offset.x + parentRaw.minX, y: offset.y + parentRaw.minY)
+                }
             }
-            if (node.value(forKey: "elementType") as? NSNumber)?.uintValue == keyType, raw.width > 0, raw.height > 0 {
-                keys.append(Key(label: node.value(forKey: "label") as? String ?? "",
-                                identifier: node.value(forKey: "identifier") as? String ?? "",
-                                frame: raw.offsetBy(dx: off.x, dy: off.y)))
+            let shifted = raw.offsetBy(dx: off.x, dy: off.y)
+            if elemType == keyType, raw.width > 0, raw.height > 0 {
+                keys.append(Key(label: label, identifier: ident, frame: shifted))
+            } else if nowInKeyboard, elemType == buttonType, raw.width > 0, raw.height > 0,
+                      (!label.isEmpty || !ident.isEmpty) {
+                let candidate = Key(label: label, identifier: ident, frame: shifted)
+                if Self.isSubmitKey(candidate)
+                    || Self.matches(candidate,
+                                    labels: ["space", "空格", "空格鍵", "空格键", "空白鍵", "空白键",
+                                             "delete", "删除", "刪除", "123", "abc", "上档键", "上檔鍵",
+                                             "确认", "確認", "confirm", "收起候选项视图"],
+                                    ids: ["space", "delete", "key_pos_", "more_candidates", "shift"]) {
+                    keys.append(candidate)
+                }
             }
-            for c in (node.value(forKey: "children") as? [NSObject]) ?? [] { stack.append((c, off, raw)) }
+            for c in (node.value(forKey: "children") as? [NSObject]) ?? [] {
+                stack.append((c, off, raw, nowInKeyboard))
+            }
+        }
+        // Final safety check: if a bottom-anchored keyboard host was seen and all keys still
+        // sit in local top-of-screen coordinates above the host, apply the host origin offset.
+        if let hostOrigin = keyboardHostOrigin, hostOrigin.y >= 150, !keys.isEmpty {
+            let maxKeyY = keys.map(\.frame.maxY).max() ?? 0
+            let minKeyY = keys.map(\.frame.minY).min() ?? 0
+            if minKeyY < hostOrigin.y - 80 && maxKeyY <= hostOrigin.y + 40 {
+                keys = keys.map {
+                    Key(label: $0.label, identifier: $0.identifier,
+                        frame: $0.frame.offsetBy(dx: hostOrigin.x, dy: hostOrigin.y),
+                        isCandidate: $0.isCandidate)
+                }
+            }
         }
         log(String(format: "⌨️ read %d keys (%.0fms)", keys.count, (CACurrentMediaTime() - t0) * 1000))
         return Self.markCandidates(keys)

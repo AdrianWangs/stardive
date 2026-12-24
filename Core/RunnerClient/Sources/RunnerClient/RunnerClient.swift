@@ -19,6 +19,12 @@ public actor RunnerClient {
     /// Set once the runner has said it has no `tap_points`: an iCTRL build without Stardive's
     /// addition (vendor/VENDORED.md). Taps then go through its own, slower `tap`.
     var lacksTapPoints = false
+    /// Set from `device_info` capabilities when the runner advertises `fast_observe` (Stardive's
+    /// atomic `observe` RPC). Cleared to false if `observe` returns method-not-found.
+    var supportsFastObserve = false
+    /// Cached `resolve_app` results (lowercased app name -> bundle id), invalidated if a launch
+    /// fails. Saves an RPC round trip (and potential App Store lookup) on repeated app opens.
+    var resolvedApps: [String: String] = [:]
 
     /// - Parameters:
     ///   - host: The runner's address. The app reaches the runner on the phone's own loopback; a
@@ -71,8 +77,12 @@ public actor RunnerClient {
         guard let credentials else { throw RunnerError.notPaired }
         let request = RPCRequest(method: method, params: params, id: nextRequestID)
         nextRequestID += 1
-        return try await Self.exchange(request, credentials: credentials, session: session,
-                                       baseURL: baseURL, address: address, timeout: timeout)
+        let result = try await Self.exchange(request, credentials: credentials, session: session,
+                                             baseURL: baseURL, address: address, timeout: timeout)
+        if method == "device_info", let caps = result["capabilities"]?.arrayValue {
+            supportsFastObserve = caps.contains { $0.stringValue == "fast_observe" }
+        }
+        return result
     }
 
     /// The application frame in points, falling back to the last size or device_info.

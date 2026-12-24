@@ -6,6 +6,7 @@ import Foundation
 import RunnerClient
 import SonioxSpeech
 import StardiveProtocol
+import UIKit
 
 /// One voice session: microphone and speech in, actions on the phone, Dynamic Island out.
 @MainActor
@@ -16,17 +17,349 @@ final class SessionController: ObservableObject {
         case microphoneDenied
         case noModelKey
         case missingKey(String)
+        case chatGPTNotSignedIn
 
         var description: String {
             switch self {
-            case .microphoneDenied: "Microphone access was denied."
-            case .noModelKey: "Add an OpenRouter API key in Settings to start."
-            case .missingKey(let provider): "Missing \(provider) API key. Add it in Settings or choose another model."
+            case .microphoneDenied: "麦克风权限被拒绝，请在系统设置中允许 Siri Auto 使用麦克风。"
+            case .noModelKey: "请先在设置中登录 ChatGPT 账号，或添加 OpenRouter / Google Gemini / OpenAI API 密钥后再开始。"
+            case .missingKey(let provider): "缺少 \(provider) API 密钥，请在设置中添加或切换其他模型。"
+            case .chatGPTNotSignedIn: "尚未登录 ChatGPT 官方账号，请在设置中点击“ChatGPT 官方订阅”完成登录。"
             }
         }
     }
 
     static let shared = SessionController()
+
+    enum PreferenceKey {
+        static let parallelListening = "parallelListening"
+        static let speechDuringTaskMode = "speechDuringTaskMode"
+        static let earlyStartWhileSpeaking = "earlyStartWhileSpeaking"
+        static let skipActionCountdowns = "skipActionCountdowns"
+        static let keepScreenAwake = "keepScreenAwake"
+        static let replyAlertMode = "replyAlertMode"
+        static let userContext = "userContext"
+        static let stepLimit = "stepLimit"
+        static let visionPolicy = "visionPolicy"
+    }
+
+    enum SpeechDuringTaskMode: String, CaseIterable, Identifiable, Sendable {
+        /// Ignore short fillers/noise, but immediately halt stale planning on correction cues
+        /// ("不对/别点/等等") and steer right away on any real finished sentence with full context.
+        case smartSteer
+        /// Keep current model call running and queue finished utterances for the next step.
+        case parallelQueue
+        /// Classic mode: any speech immediately interrupts the active turn.
+        case interruptAlways
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .smartSteer: "智能实时纠偏（推荐）"
+            case .parallelQueue: "并行排队（不打断当前请求）"
+            case .interruptAlways: "传统立即打断"
+            }
+        }
+
+        var footer: String {
+            switch self {
+            case .smartSteer:
+                "执行中自动忽略“嗯/好的”等语气词，不误打断；一旦你说出“不对/别点/等等”等纠偏词或说完新指令，会立刻中止当前错误规划并保留完整上下文转向新方向，操控更跟手。"
+            case .parallelQueue:
+                "前台持续聆听，不打断正在思考的模型请求；等当前步执行完后，把你说的新指令交给模型决定继续、微调还是切换任务。"
+            case .interruptAlways:
+                "只要检测到你在说话就会立刻中止当前后台操作；可配合“说话中途提前启动”在话未说完时抢跑规划。"
+            }
+        }
+    }
+
+    enum StepLimitOption: Int, CaseIterable, Identifiable, Sendable {
+        case unlimited = 0
+        case steps30 = 30
+        case steps60 = 60
+        case steps100 = 100
+
+        var id: Int { rawValue }
+
+        var title: String {
+            switch self {
+            case .unlimited: "无上限（超长自动压缩，推荐）"
+            case .steps30: "30 步"
+            case .steps60: "60 步"
+            case .steps100: "100 步"
+            }
+        }
+    }
+
+    struct TranscriptEntry: Identifiable, Equatable {
+        enum Role: Equatable {
+            case user
+            case assistant
+        }
+
+        let id: UUID
+        let role: Role
+        let text: String
+
+        init(id: UUID = UUID(), role: Role, text: String) {
+            self.id = id
+            self.role = role
+            self.text = text
+        }
+    }
+
+    struct ReplyPresentationState: Equatable {
+        var activeReply: String?
+        var replySequence: Int = 0
+    }
+
+    struct PresentedStatus: Equatable {
+        let phase: Phase
+        let label: String
+        let heard: String
+        let countdown: Int?
+        let isReply: Bool
+        let replySequence: Int
+        let newReplyText: String?
+    }
+
+    static func loadReplyAlertMode(from defaults: UserDefaults = .standard) -> ReplyAlertMode {
+        guard let raw = defaults.string(forKey: PreferenceKey.replyAlertMode),
+              let mode = ReplyAlertMode(rawValue: raw) else {
+            return .dynamicIsland
+        }
+        return mode
+    }
+
+    static func saveReplyAlertMode(_ mode: ReplyAlertMode, to defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: PreferenceKey.replyAlertMode)
+    }
+
+    static func loadUserContext(from defaults: UserDefaults = .standard) -> String {
+        defaults.string(forKey: PreferenceKey.userContext) ?? ""
+    }
+
+    static func saveUserContext(_ value: String, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: PreferenceKey.userContext)
+    }
+
+    static func reduceStatus(
+        _ status: AgentStatus,
+        lastUtterance: String?,
+        state: inout ReplyPresentationState
+    ) -> PresentedStatus {
+        let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
+        let translatedDetail = status.detail.isEmpty ? "" : L10n.statusDetail(status.detail)
+        let fallbackDetail = translatedDetail.isEmpty ? (lastUtterance ?? "") : translatedDetail
+
+        if status.label == "Answering" {
+            let reply = translatedDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reply.isEmpty {
+                state.activeReply = reply
+                state.replySequence += 1
+                return PresentedStatus(
+                    phase: .done,
+                    label: "AI 回复",
+                    heard: reply,
+                    countdown: nil,
+                    isReply: true,
+                    replySequence: state.replySequence,
+                    newReplyText: reply
+                )
+            }
+        }
+
+        if status.phase == .confirming {
+            state.activeReply = nil
+            return PresentedStatus(
+                phase: .confirming,
+                label: L10n.statusLabel(status.label),
+                heard: fallbackDetail,
+                countdown: status.countdown.map { Int($0.rounded(.up)) },
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil
+            )
+        }
+
+        if status.phase == .error || ["Stopped", "Cancelled", "Memory Cleared"].contains(status.label) {
+            state.activeReply = nil
+            return PresentedStatus(
+                phase: phase,
+                label: L10n.statusLabel(status.label),
+                heard: fallbackDetail,
+                countdown: nil,
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil
+            )
+        }
+
+        if status.phase == .done && status.label == "Done" {
+            let trimmed = translatedDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let activeReply = state.activeReply, trimmed.isEmpty || trimmed == activeReply {
+                return PresentedStatus(
+                    phase: .done,
+                    label: "AI 回复",
+                    heard: activeReply,
+                    countdown: nil,
+                    isReply: true,
+                    replySequence: state.replySequence,
+                    newReplyText: nil
+                )
+            }
+            state.activeReply = nil
+            return PresentedStatus(
+                phase: .done,
+                label: L10n.statusLabel(status.label),
+                heard: fallbackDetail,
+                countdown: nil,
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil
+            )
+        }
+
+        if status.phase == .listening {
+            if let activeReply = state.activeReply {
+                return PresentedStatus(
+                    phase: .listening,
+                    label: "聆听中",
+                    heard: activeReply,
+                    countdown: nil,
+                    isReply: true,
+                    replySequence: state.replySequence,
+                    newReplyText: nil
+                )
+            }
+            return PresentedStatus(
+                phase: .listening,
+                label: "聆听中",
+                heard: fallbackDetail,
+                countdown: nil,
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil
+            )
+        }
+
+        if let activeReply = state.activeReply {
+            return PresentedStatus(
+                phase: phase,
+                label: L10n.statusLabel(status.label),
+                heard: activeReply,
+                countdown: nil,
+                isReply: true,
+                replySequence: state.replySequence,
+                newReplyText: nil
+            )
+        }
+
+        return PresentedStatus(
+            phase: phase,
+            label: L10n.statusLabel(status.label),
+            heard: fallbackDetail,
+            countdown: nil,
+            isReply: false,
+            replySequence: state.replySequence,
+            newReplyText: nil
+        )
+    }
+
+    static func loadSpeechDuringTaskMode(from defaults: UserDefaults = .standard) -> SpeechDuringTaskMode {
+        if let raw = defaults.string(forKey: PreferenceKey.speechDuringTaskMode),
+           let mode = SpeechDuringTaskMode(rawValue: raw) {
+            return mode
+        }
+        if defaults.object(forKey: PreferenceKey.parallelListening) != nil,
+           !defaults.bool(forKey: PreferenceKey.parallelListening) {
+            return .interruptAlways
+        }
+        return .smartSteer
+    }
+
+    static func saveSpeechDuringTaskMode(_ mode: SpeechDuringTaskMode, to defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: PreferenceKey.speechDuringTaskMode)
+        defaults.set(mode != .interruptAlways, forKey: PreferenceKey.parallelListening)
+    }
+
+    static func loadStepLimit(from defaults: UserDefaults = .standard) -> StepLimitOption {
+        let raw = defaults.object(forKey: PreferenceKey.stepLimit) as? Int ?? 0
+        return StepLimitOption(rawValue: raw) ?? .unlimited
+    }
+
+    static func saveStepLimit(_ option: StepLimitOption, to defaults: UserDefaults = .standard) {
+        defaults.set(option.rawValue, forKey: PreferenceKey.stepLimit)
+    }
+
+    static func loadVisionPolicy(from defaults: UserDefaults = .standard) -> VisionPolicy {
+        guard let raw = defaults.string(forKey: PreferenceKey.visionPolicy),
+              let policy = VisionPolicy(rawValue: raw) else {
+            return .onDemand
+        }
+        return policy
+    }
+
+    static func saveVisionPolicy(_ policy: VisionPolicy, to defaults: UserDefaults = .standard) {
+        defaults.set(policy.rawValue, forKey: PreferenceKey.visionPolicy)
+    }
+
+    static func loadParallelListening(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: PreferenceKey.parallelListening) as? Bool ?? true
+    }
+
+    static func saveParallelListening(_ value: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: PreferenceKey.parallelListening)
+    }
+
+    static func loadEarlyStartWhileSpeaking(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: PreferenceKey.earlyStartWhileSpeaking)
+    }
+
+    static func saveEarlyStartWhileSpeaking(_ value: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: PreferenceKey.earlyStartWhileSpeaking)
+    }
+
+    static func makeLoopConfig(
+        parallelListening: Bool,
+        earlyStartWhileSpeaking: Bool,
+        skipActionCountdowns: Bool,
+        userContext: String = "",
+        speechMode: SpeechDuringTaskMode? = nil,
+        stepLimit: StepLimitOption = .unlimited,
+        visionPolicy: VisionPolicy = .onDemand
+    ) -> AgentLoopConfig {
+        let resolvedMode = speechMode ?? (parallelListening ? .parallelQueue : .interruptAlways)
+        var config = AgentLoopConfig()
+        config.maxActions = stepLimit.rawValue
+        config.maxModelCalls = stepLimit.rawValue
+        config.settling = SinglePassSettling(delay: 0.22, retryDelay: 0.30)
+        config.glanceFreshness = 1.5
+        config.tapFreshness = 6.0
+        config.visionPolicy = visionPolicy
+        if skipActionCountdowns { config.confirmationSeconds = 0 }
+        switch resolvedMode {
+        case .smartSteer:
+            config.steersImmediatelyOnSpeech = true
+            config.interruptsOnSpeech = false
+            config.startsWhileSpeaking = false
+        case .parallelQueue:
+            config.steersImmediatelyOnSpeech = false
+            config.interruptsOnSpeech = false
+            config.startsWhileSpeaking = false
+        case .interruptAlways:
+            config.steersImmediatelyOnSpeech = false
+            config.interruptsOnSpeech = true
+            config.startsWhileSpeaking = earlyStartWhileSpeaking
+        }
+        config.correctionWindow = 60
+        config.preservesMemoryOnScroll = true
+        config.sessionMemoryMaxTurns = 24
+        config.sessionMemoryMaxChars = 3600
+        config.userContext = userContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        return config
+    }
 
     let actionCatalog = ActionCatalog()
     @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
@@ -35,17 +368,53 @@ final class SessionController: ObservableObject {
     @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
     }
-    @Published var skipActionCountdowns = UserDefaults.standard.bool(forKey: "skipActionCountdowns") {
-        didSet { UserDefaults.standard.set(skipActionCountdowns, forKey: "skipActionCountdowns") }
+    @Published var speechDuringTaskMode = SessionController.loadSpeechDuringTaskMode() {
+        didSet {
+            SessionController.saveSpeechDuringTaskMode(speechDuringTaskMode)
+            let isParallel = speechDuringTaskMode != .interruptAlways
+            if parallelListening != isParallel { parallelListening = isParallel }
+        }
+    }
+    @Published var parallelListening = SessionController.loadParallelListening() {
+        didSet { SessionController.saveParallelListening(parallelListening) }
+    }
+    @Published var stepLimit = SessionController.loadStepLimit() {
+        didSet { SessionController.saveStepLimit(stepLimit) }
+    }
+    @Published var visionPolicy = SessionController.loadVisionPolicy() {
+        didSet { SessionController.saveVisionPolicy(visionPolicy) }
+    }
+    @Published var earlyStartWhileSpeaking = SessionController.loadEarlyStartWhileSpeaking() {
+        didSet { SessionController.saveEarlyStartWhileSpeaking(earlyStartWhileSpeaking) }
+    }
+    @Published var skipActionCountdowns = UserDefaults.standard.bool(forKey: PreferenceKey.skipActionCountdowns) {
+        didSet { UserDefaults.standard.set(skipActionCountdowns, forKey: PreferenceKey.skipActionCountdowns) }
+    }
+    @Published var keepScreenAwake = UserDefaults.standard.object(forKey: PreferenceKey.keepScreenAwake) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(keepScreenAwake, forKey: PreferenceKey.keepScreenAwake)
+            updateIdleTimer()
+        }
+    }
+    @Published var replyAlertMode = SessionController.loadReplyAlertMode() {
+        didSet {
+            SessionController.saveReplyAlertMode(replyAlertMode)
+            island.alertsOnReply = replyAlertMode.alertsDynamicIsland
+        }
+    }
+    @Published var userContext = SessionController.loadUserContext() {
+        didSet { SessionController.saveUserContext(userContext) }
     }
     @Published private(set) var isStarting = false
     @Published private(set) var isStopping = false
     @Published private(set) var isRunning = false
     var canConfigure: Bool { !isRunning && !isStarting && !isStopping }
     @Published private(set) var phase: Phase = .listening
-    @Published private(set) var label = "Idle"
+    @Published private(set) var label = "待机"
     @Published private(set) var heard = ""
+    @Published private(set) var lastReply = ""
     @Published private(set) var utterances: [String] = []
+    @Published private(set) var transcript: [TranscriptEntry] = []
     @Published private(set) var problem = ""
     @Published private(set) var level: Float = 0
 
@@ -55,6 +424,9 @@ final class SessionController: ObservableObject {
     private var speechTask: Task<Void, Never>?
     private var speechName = "off"
     private let island = IslandController()
+    private var replyState = ReplyPresentationState()
+    private var replyHoldUntil = Date.distantPast
+    private var replyHoldTimer: Task<Void, Never>?
     private var recognizer: (any SpeechRecognizing)?
     private var loop: AgentLoop?
     private var phone: RunnerClient?
@@ -67,12 +439,20 @@ final class SessionController: ObservableObject {
     private var log = SessionLog()
 
     private init() {
+        island.alertsOnReply = replyAlertMode.alertsDynamicIsland
         NotificationCenter.default.addObserver(forName: .stardiveStopRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.stop() }
         }
         NotificationCenter.default.addObserver(forName: .stardiveCancelRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.loop?.cancelPendingConfirmation() }
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.updateIdleTimer() }
+        }
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake && (isRunning || isStarting)
     }
 
     // MARK: - Lifecycle
@@ -86,29 +466,46 @@ final class SessionController: ObservableObject {
     func start(listening: Bool = true) async {
         guard canConfigure else { return }
         isStarting = true
+        updateIdleTimer()
         defer {
             startup = nil
             isStarting = false
+            updateIdleTimer()
         }
         problem = ""
         utterances = []
+        transcript = []
+        lastReply = ""
+        replyState = ReplyPresentationState()
         lastTask = nil
         log.add("session started")
         phase = .thinking
-        label = "Starting"
+        label = "启动中"
         heard = ""
+        island.alertsOnReply = replyAlertMode.alertsDynamicIsland
         let startup = Task {
             let model = try makeModel()
             if listening { try prepareSpeech() }
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
-            await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
+            if replyAlertMode.postsNotificationBanner {
+                _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
+                try Task.checkCancellation()
+            }
+            await island.start(.init(phase: .thinking, label: "启动中", heard: ""))
             try Task.checkCancellation()
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
-            var config = AgentLoopConfig()
-            if skipActionCountdowns { config.confirmationSeconds = 0 }
+            let config = Self.makeLoopConfig(
+                parallelListening: parallelListening,
+                earlyStartWhileSpeaking: earlyStartWhileSpeaking,
+                skipActionCountdowns: skipActionCountdowns,
+                userContext: userContext,
+                speechMode: speechDuringTaskMode,
+                stepLimit: stepLimit,
+                visionPolicy: visionPolicy
+            )
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
             modelName = model.name
@@ -128,11 +525,12 @@ final class SessionController: ObservableObject {
             if !startup.isCancelled { problem = describe(error) }
             await teardown()
             await island.end()
-            label = "Idle"
+            label = "待机"
             return
         }
 
         isRunning = true
+        updateIdleTimer()
         monitorInput(listening: listening)
         startedAt = .now
         if !island.lastError.isEmpty { problem = island.lastError }
@@ -158,9 +556,11 @@ final class SessionController: ObservableObject {
         isStopping = true
         defer { isStopping = false }
         isRunning = false
+        updateIdleTimer()
         await teardown()
+        replyState.activeReply = nil
         level = 0
-        label = "Idle"
+        label = "待机"
         await island.end()
     }
 
@@ -171,6 +571,9 @@ final class SessionController: ObservableObject {
         inputMonitor = nil
         work.forEach { $0.cancel() }
         work = []
+        replyHoldTimer?.cancel()
+        replyHoldTimer = nil
+        replyHoldUntil = .distantPast
         let recognizer = detachInput()
         speechName = "off"
         let previous = loop
@@ -196,8 +599,9 @@ final class SessionController: ObservableObject {
             guard let self, let loop = self.loop else { return }
             // Never join the start of a command from the old route to speech after the gap.
             let previous = self.detachInput()
+            self.replyState.activeReply = nil
             self.level = 0
-            self.show(.thinking, "Mic paused", heard: "Waiting for microphone input.")
+            self.show(.thinking, "麦克风已暂停", heard: "正在等待麦克风输入。")
             Task {
                 await loop.stop()
                 await previous?.stop()
@@ -210,7 +614,7 @@ final class SessionController: ObservableObject {
             } else {
                 try self.mic.start()
             }
-            self.show(.listening, "Listening", heard: "")
+            self.show(.listening, "聆听中", heard: "")
         }, fail: { [weak self] message in
             guard let self, let loop = self.loop else { return }
             self.problem = message
@@ -226,24 +630,138 @@ final class SessionController: ObservableObject {
     /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
         let log = log
-        func logged(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
-            LoggedActionModel(model: model, log: log)
+        func loggedChat(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
+            Task.detached(priority: .utility) { await model.warmUp() }
+            return LoggedActionModel(model: model, log: log)
         }
-        let primary: (any ActionModel)?
-        let secondary: (any ActionModel)?
-        if let openRouter = SecretStore.get(.openrouter) {
+        func loggedResponses(_ model: OpenAIResponsesActionModel) -> LoggedActionModel {
+            Task.detached(priority: .utility) { await model.warmUp() }
+            return LoggedActionModel(model: model, log: log)
+        }
+
+        switch actionChoice {
+        case .chatGPT(let modelID):
+            guard ChatGPTAuth.isSignedIn else { throw Failure.chatGPTNotSignedIn }
+            actionCatalog.reloadChatGPTModels()
+            let profile = actionCatalog.reasoningProfile(for: actionChoice)
+            let config = OpenAIResponsesActionModel.Configuration(
+                model: modelID,
+                name: "chatgpt/\(modelID)",
+                reasoningEffort: actionCatalog.resolvedEffort(for: actionChoice),
+                reasoningProfile: profile
+            )
+            let direct = OpenAIResponsesActionModel(config) { try await ChatGPTAuth.shared.validAccessToken() }
+            return RetryingActionModel(loggedResponses(direct))
+
+        case .openAI(let modelID):
+            guard let key = SecretStore.get(.openai) else { throw Failure.missingKey("OpenAI 官方") }
+            let direct = OpenAIResponsesActionModel(
+                baseURL: KeyProvider.resolvedOpenAIBaseURL(),
+                apiKey: key,
+                model: modelID,
+                name: "openai/\(modelID)",
+                reasoningEffort: actionCatalog.resolvedEffort(for: actionChoice),
+                reasoningProfile: actionCatalog.reasoningProfile(for: actionChoice)
+            )
+            return RetryingActionModel(loggedResponses(direct))
+
+        case .gemini(let modelID):
+            guard let key = SecretStore.get(.gemini) else { throw Failure.missingKey("Google Gemini 官方") }
+            let direct = ChatCompletionsActionModel.geminiModel(
+                id: modelID,
+                apiKey: key,
+                effort: actionCatalog.resolvedEffort(for: actionChoice),
+                reasoningProfile: actionCatalog.reasoningProfile(for: actionChoice)
+            )
+            return RetryingActionModel(loggedChat(direct))
+
+        case .model:
+            guard let openRouter = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
             let models = actionCatalog.actionModels(for: actionChoice, apiKey: openRouter)
-            primary = RetryingActionModel(logged(models.primary))
-            secondary = models.fallback.map(logged)
-        } else {
-            guard actionChoice == .automatic else { throw Failure.missingKey("OpenRouter") }
-            primary = SecretStore.get(.cerebras).map { RetryingActionModel(logged(.inkling(apiKey: $0))) }
-            secondary = SecretStore.get(.gmi).map { logged(.terra(apiKey: $0)) }
-        }
-        switch (primary, secondary) {
-        case let (primary?, secondary?): return FallbackActionModel(primary: primary, secondary: secondary)
-        case let (model?, nil), let (nil, model?): return model
-        case (nil, nil): throw Failure.noModelKey
+            return RetryingActionModel(loggedChat(models.primary))
+
+        case .automatic:
+            if let openRouter = SecretStore.get(.openrouter) {
+                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter)
+                let primary = RetryingActionModel(loggedChat(models.primary))
+                if let fallback = models.fallback {
+                    return FallbackActionModel(primary: primary, secondary: loggedChat(fallback))
+                }
+                return primary
+            }
+            if ChatGPTAuth.isSignedIn {
+                actionCatalog.reloadChatGPTModels()
+                let cached = actionCatalog.chatGPTModels
+                let primaryID = cached.first?.id ?? OpenAIActionPreset.gpt61Terra.rawValue
+                let fallbackID = cached.dropFirst().first?.id ?? OpenAIActionPreset.gpt6Luna.rawValue
+                let primaryProfile = actionCatalog.reasoningProfile(for: .chatGPT(primaryID))
+                let primaryModel = OpenAIResponsesActionModel(.init(
+                    model: primaryID,
+                    name: "chatgpt/\(primaryID)",
+                    reasoningEffort: primaryProfile.recommendedFastEffort,
+                    reasoningProfile: primaryProfile
+                )) {
+                    try await ChatGPTAuth.shared.validAccessToken()
+                }
+                if fallbackID != primaryID {
+                    let fallbackProfile = actionCatalog.reasoningProfile(for: .chatGPT(fallbackID))
+                    let fallbackModel = OpenAIResponsesActionModel(.init(
+                        model: fallbackID,
+                        name: "chatgpt/\(fallbackID)",
+                        reasoningEffort: fallbackProfile.recommendedFastEffort,
+                        reasoningProfile: fallbackProfile
+                    )) {
+                        try await ChatGPTAuth.shared.validAccessToken()
+                    }
+                    return FallbackActionModel(
+                        primary: RetryingActionModel(loggedResponses(primaryModel)),
+                        secondary: loggedResponses(fallbackModel)
+                    )
+                }
+                return RetryingActionModel(loggedResponses(primaryModel))
+            }
+            if let openAIKey = SecretStore.get(.openai) {
+                let baseURL = KeyProvider.resolvedOpenAIBaseURL()
+                let primaryModel = OpenAIResponsesActionModel(
+                    baseURL: baseURL,
+                    apiKey: openAIKey,
+                    model: OpenAIActionPreset.gpt61Terra.rawValue,
+                    reasoningEffort: OpenAIActionPreset.gpt61Terra.defaultReasoningEffort
+                )
+                let fallbackModel = OpenAIResponsesActionModel(
+                    baseURL: baseURL,
+                    apiKey: openAIKey,
+                    model: OpenAIActionPreset.gpt6Luna.rawValue,
+                    reasoningEffort: OpenAIActionPreset.gpt6Luna.defaultReasoningEffort
+                )
+                return FallbackActionModel(
+                    primary: RetryingActionModel(loggedResponses(primaryModel)),
+                    secondary: loggedResponses(fallbackModel)
+                )
+            }
+            if let geminiKey = SecretStore.get(.gemini) {
+                let primary = ChatCompletionsActionModel.geminiModel(
+                    id: GeminiActionPreset.gemini38Flash.rawValue,
+                    apiKey: geminiKey,
+                    effort: GeminiActionPreset.gemini38Flash.defaultReasoningEffort
+                )
+                let fallback = ChatCompletionsActionModel.geminiModel(
+                    id: GeminiActionPreset.gemini35FlashLite.rawValue,
+                    apiKey: geminiKey,
+                    effort: GeminiActionPreset.gemini35FlashLite.defaultReasoningEffort
+                )
+                return FallbackActionModel(
+                    primary: RetryingActionModel(loggedChat(primary)),
+                    secondary: loggedChat(fallback)
+                )
+            }
+            let primary: (any ActionModel)? = SecretStore.get(.cerebras).map { RetryingActionModel(loggedChat(.inkling(apiKey: $0))) }
+            let secondary: (any ActionModel)? = SecretStore.get(.gmi).map { loggedChat(.terra(apiKey: $0)) }
+            switch (primary, secondary) {
+            case let (primary?, secondary?): return FallbackActionModel(primary: primary, secondary: secondary)
+            case let (model?, nil), let (nil, model?): return model
+            case (nil, nil): throw Failure.noModelKey
+            }
         }
     }
 
@@ -260,11 +778,13 @@ final class SessionController: ObservableObject {
                 SecretStore.remove(.runner)
             }
         }
-        show(.confirming, "Pairing", heard: "Allow the pairing request notification from the runner.")
+        show(.confirming, "配对中", heard: "请在顶部的 iCTRL 通知中长按并点击“允许”完成配对。")
         let client = RunnerClient(credentials: nil)
-        let credentials = try await client.pair(clientName: "Stardive")
+        let credentials = try await client.pair(clientName: "Siri Auto")
         SecretStore.set(String(decoding: try JSONEncoder().encode(credentials), as: UTF8.self), for: .runner)
-        show(.thinking, "Starting", heard: "")
+        // Negotiate runner capabilities (such as `fast_observe`) and prime screen geometry now.
+        _ = try? await client.call("device_info")
+        show(.thinking, "启动中", heard: "")
         return client
     }
 
@@ -272,7 +792,7 @@ final class SessionController: ObservableObject {
         switch voiceChoice {
         case .automatic, .soniox:
             if let key = SecretStore.get(.soniox) {
-                recognizer = SonioxSpeechRecognizer(apiKey: key)
+                recognizer = SonioxSpeechRecognizer(apiKey: key, languageHints: Self.preferredSpeechLanguages())
                 speechName = "soniox"
             } else if voiceChoice == .soniox {
                 throw Failure.missingKey("Soniox")
@@ -285,7 +805,29 @@ final class SessionController: ObservableObject {
             guard let key = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
             recognizer = OpenRouterSpeechRecognizer(apiKey: key, model: model)
             speechName = model.rawValue
+        case .openAI(let model):
+            guard let key = SecretStore.get(.openai) else { throw Failure.missingKey("OpenAI 官方") }
+            recognizer = OpenAISpeechRecognizer(
+                apiKey: key,
+                model: model,
+                baseURL: KeyProvider.resolvedOpenAIBaseURL()
+            )
+            speechName = "openai/\(model.rawValue)"
+        case .gemini(let model):
+            guard let key = SecretStore.get(.gemini) else { throw Failure.missingKey("Google Gemini 官方") }
+            recognizer = GeminiSpeechRecognizer(apiKey: key, model: model)
+            speechName = "gemini/\(model.rawValue)"
         }
+    }
+
+    private static func preferredSpeechLanguages() -> [String] {
+        var hints: [String] = []
+        for identifier in Locale.preferredLanguages.prefix(3) {
+            let code = Locale(identifier: identifier).language.languageCode?.identifier ?? ""
+            if !code.isEmpty, !hints.contains(code) { hints.append(code) }
+        }
+        if !hints.contains("en") { hints.append("en") }
+        return hints
     }
 
     private func startListening(loop: AgentLoop) async throws {
@@ -346,15 +888,24 @@ final class SessionController: ObservableObject {
         guard self.loop === loop else { return }
         switch event {
         case .partial(let text):
-            if phase == .listening { show(.listening, "Listening", heard: text) }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if phase == .listening, !trimmed.isEmpty, Date.now >= replyHoldUntil {
+                replyState.activeReply = nil
+                show(.listening, "聆听中", heard: text)
+            }
             await loop.handle(partial: text)
         case .utterance(let text):
-            utterances.append(text)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                replyState.activeReply = nil
+                utterances.append(text)
+                transcript.append(TranscriptEntry(role: .user, text: text))
+            }
             log.add("heard: \(text)")
             await loop.handle(utterance: text)
         case .failed(let reason):
             log.add("speech failed: \(reason)")
-            problem = reason
+            problem = L10n.translateSystemMessage(reason)
             await stop()
         }
     }
@@ -362,7 +913,9 @@ final class SessionController: ObservableObject {
     /// Sends text through the loop as if it had been spoken. For tests.
     func inject(utterance text: String) async {
         guard let loop, !text.isEmpty else { return }
+        replyState.activeReply = nil
         utterances.append(text)
+        transcript.append(TranscriptEntry(role: .user, text: text))
         log.add("injected: \(text)")
         await loop.handle(utterance: text)
     }
@@ -370,7 +923,10 @@ final class SessionController: ObservableObject {
     /// Sends an unfinished transcript through the loop as if the user were still speaking. For tests.
     func inject(partial text: String) async {
         guard let loop, !text.isEmpty else { return }
-        if phase == .listening { show(.listening, "Listening", heard: text) }
+        if phase == .listening {
+            replyState.activeReply = nil
+            show(.listening, "聆听中", heard: text)
+        }
         await loop.handle(partial: text)
     }
 
@@ -397,22 +953,94 @@ final class SessionController: ObservableObject {
         await loop?.cancelPendingConfirmation()
     }
 
-    private func apply(_ status: AgentStatus) {
-        guard inputMonitor?.paused != true else { return }
-        let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
-        let detail = status.detail.isEmpty ? (utterances.last ?? "") : status.detail
-        show(phase, status.label, heard: detail, countdown: status.countdown.map { Int($0.rounded(.up)) })
+    func clearMemory() async {
+        utterances = []
+        transcript = []
+        lastReply = ""
+        replyState.activeReply = nil
+        replyHoldUntil = .distantPast
+        replyHoldTimer?.cancel()
+        replyHoldTimer = nil
+        lastTask = nil
+        ReplyNotifier.shared.clearDeliveredReplies()
+        log.add("memory cleared")
+        if let loop {
+            await loop.clearMemory()
+        } else if !isRunning && !isStarting {
+            heard = ""
+        }
     }
 
-    private func show(_ phase: Phase, _ label: String, heard: String, countdown: Int? = nil) {
+    private func apply(_ status: AgentStatus) {
+        guard inputMonitor?.paused != true else { return }
+        let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
+        if let reply = presented.newReplyText {
+            lastReply = reply
+            transcript.append(TranscriptEntry(role: .assistant, text: reply))
+            log.add("ai reply: \(reply)")
+            let holdSeconds = IslandController.minimumReplyHoldDuration
+            replyHoldUntil = .now.addingTimeInterval(holdSeconds)
+            replyHoldTimer?.cancel()
+            replyHoldTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(holdSeconds))
+                guard !Task.isCancelled, let self, self.isRunning else { return }
+                if self.phase == .done, self.label == "AI 回复", let active = self.replyState.activeReply {
+                    self.show(.listening, "聆听中", heard: active, isReply: true, replySequence: self.replyState.replySequence)
+                }
+            }
+            let shouldPostBanner = replyAlertMode.postsNotificationBanner
+                || (replyAlertMode == .dynamicIsland && !island.isShowing)
+            if shouldPostBanner {
+                let sequence = presented.replySequence
+                Task {
+                    await ReplyNotifier.shared.postReply(reply, sequence: sequence, silent: true)
+                }
+            }
+        }
+        // Keep the "AI 回复" state visible for at least 5 seconds before returning to "聆听中".
+        if presented.phase == .listening, presented.isReply, Date.now < replyHoldUntil,
+           let active = replyState.activeReply {
+            show(.done, "AI 回复", heard: active, isReply: true, replySequence: presented.replySequence)
+            return
+        }
+        if presented.countdown != nil || presented.phase == .error {
+            replyHoldUntil = .distantPast
+            replyHoldTimer?.cancel()
+            replyHoldTimer = nil
+        }
+        show(
+            presented.phase,
+            presented.label,
+            heard: presented.heard,
+            countdown: presented.countdown,
+            isReply: presented.isReply,
+            replySequence: presented.replySequence
+        )
+    }
+
+    private func show(
+        _ phase: Phase,
+        _ label: String,
+        heard: String,
+        countdown: Int? = nil,
+        isReply: Bool = false,
+        replySequence: Int? = nil
+    ) {
         self.phase = phase
         self.label = label
         self.heard = heard
-        island.set(.init(phase: phase, label: label, heard: heard, countdown: countdown))
+        island.set(.init(
+            phase: phase,
+            label: label,
+            heard: heard,
+            countdown: countdown,
+            isReply: isReply,
+            replySequence: replySequence ?? replyState.replySequence
+        ))
     }
 
     private func describe(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        L10n.describe(error)
     }
 
     // MARK: - Status
@@ -429,12 +1057,19 @@ final class SessionController: ObservableObject {
             "phase": phase.rawValue,
             "label": label,
             "heard": heard,
+            "last_reply": lastReply,
+            "reply_alert_mode": replyAlertMode.rawValue,
             "utterances": utterances,
             "problem": problem,
             "audio_buffers": audio.buffers,
             "audio_level": audio.level,
             "model": modelName,
             "speech": speechName,
+            "speech_during_task_mode": speechDuringTaskMode.rawValue,
+            "step_limit": stepLimit.rawValue,
+            "vision_policy": visionPolicy.rawValue,
+            "parallel_listening": parallelListening,
+            "early_start_while_speaking": earlyStartWhileSpeaking,
             "island_showing": island.isShowing,
             "island_updates": island.updatesSent,
             "island_error": island.lastError,

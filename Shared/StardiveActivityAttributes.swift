@@ -26,6 +26,41 @@ struct StardiveActivityAttributes: ActivityAttributes {
         var heard: String
         /// Whole seconds left before a risky action runs; nil when nothing is pending.
         var countdown: Int?
+        /// True when `heard` carries an AI `say` reply rather than user speech or a status line.
+        var isReply: Bool = false
+        /// Monotonic counter incremented on each new AI `say` reply so every reply triggers an alert.
+        var replySequence: Int = 0
+
+        enum CodingKeys: String, CodingKey {
+            case phase, label, heard, countdown, isReply, replySequence
+        }
+
+        init(
+            phase: Phase,
+            label: String,
+            heard: String,
+            countdown: Int? = nil,
+            isReply: Bool = false,
+            replySequence: Int = 0
+        ) {
+            self.phase = phase
+            self.label = label
+            self.heard = heard
+            self.countdown = countdown
+            self.isReply = isReply
+            self.replySequence = replySequence
+        }
+
+        /// Tolerates legacy cached Live Activity payloads that predate `isReply`/`replySequence`.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            phase = try container.decode(Phase.self, forKey: .phase)
+            label = try container.decode(String.self, forKey: .label)
+            heard = try container.decode(String.self, forKey: .heard)
+            countdown = try container.decodeIfPresent(Int.self, forKey: .countdown)
+            isReply = try container.decodeIfPresent(Bool.self, forKey: .isReply) ?? false
+            replySequence = try container.decodeIfPresent(Int.self, forKey: .replySequence) ?? 0
+        }
     }
 
     var startedAt: Date

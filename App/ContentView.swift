@@ -1,3 +1,4 @@
+import ActionModels
 import SonioxSpeech
 import SwiftUI
 
@@ -8,11 +9,11 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 24) {
             VStack(spacing: 6) {
-                Text("Stardive")
+                Text("Siri Auto")
                     .font(.largeTitle.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) {
-                        Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                        Button("设置", systemImage: "gearshape") { showingSettings = true }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
@@ -21,7 +22,7 @@ struct ContentView: View {
                             .disabled(!session.canConfigure)
                             .padding(.trailing, 20)
                     }
-                Text(session.isRunning || session.isStarting ? session.label : "Tap Talk, then leave the app and speak.")
+                Text(session.isRunning || session.isStarting ? session.label : "点击“开始说话”，切换到其他应用后直接说出指令。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -36,13 +37,26 @@ struct ContentView: View {
                     ModelPickers()
                         .disabled(!session.canConfigure)
 
-                    ForEach(Array(session.utterances.enumerated()), id: \.offset) { _, text in
-                        Text(text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(session.transcript) { entry in
+                        if entry.role == .assistant {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("AI 回复", systemImage: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.mint)
+                                Text(entry.text)
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             .padding(12)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            .background(.mint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            Text(entry.text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
                     }
-                    if session.isRunning, !session.heard.isEmpty, session.heard != session.utterances.last {
+                    if session.isRunning, !session.heard.isEmpty, session.heard != session.transcript.last?.text {
                         Text(session.heard)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -90,9 +104,9 @@ struct ContentView: View {
     }
 
     private var buttonTitle: String {
-        if session.isStarting { return "Cancel" }
-        if session.isStopping { return "Stopping…" }
-        return session.isRunning ? "Stop" : "Talk"
+        if session.isStarting { return "取消" }
+        if session.isStopping { return "正在停止…" }
+        return session.isRunning ? "停止" : "开始说话"
     }
 }
 
@@ -102,9 +116,17 @@ struct ModelPickers: View {
 
     private var actionTitle: String {
         switch session.actionChoice {
-        case .automatic: "Automatic"
+        case .automatic: "自动"
         case .model(let id): session.actionCatalog.model(id).name
+        case .openAI(let id): "OpenAI · \(OpenAIActionPreset(rawValue: id)?.title ?? id)"
+        case .chatGPT(let id):
+            "ChatGPT · \(session.actionCatalog.chatGPTModel(id)?.name ?? OpenAIActionPreset(rawValue: id)?.title ?? id)"
+        case .gemini(let id): "Gemini · \(GeminiActionPreset(rawValue: id)?.title ?? id)"
         }
+    }
+
+    private var actionEffortCaption: String? {
+        session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary
     }
 
     var body: some View {
@@ -114,13 +136,20 @@ struct ModelPickers: View {
                     showingActions = true
                 } label: {
                     HStack {
-                        Label("Actions", systemImage: "hand.tap")
+                        Label("操作模型", systemImage: "hand.tap")
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(actionTitle)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(.tint)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(actionTitle)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.trailing)
+                                .foregroundStyle(.tint)
+                            if let effortCaption = actionEffortCaption {
+                                Text(effortCaption)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Image(systemName: "chevron.right")
                             .font(.caption.bold())
                             .foregroundStyle(.tertiary)
@@ -139,21 +168,33 @@ struct ModelPickers: View {
                 }
                 Divider()
                 LabeledContent {
-                    Picker("Voice input", selection: $session.voiceChoice) {
+                    Picker("语音输入", selection: $session.voiceChoice) {
                         ForEach([VoiceChoice.automatic, .soniox, .apple], id: \.self) { choice in
                             Text(choice.title).tag(choice)
                         }
-                        Section("OpenRouter · Live (alpha)") {
+                        Section("Google Gemini 官方 · 实时（Live）") {
+                            geminiOptions(live: true)
+                        }
+                        Section("Google Gemini 官方 · 停顿后识别") {
+                            geminiOptions(live: false)
+                        }
+                        Section("OpenAI 官方 · 实时（Live）") {
+                            openAIOptions(live: true)
+                        }
+                        Section("OpenAI 官方 · 停顿后识别") {
+                            openAIOptions(live: false)
+                        }
+                        Section("OpenRouter · 实时（测试版）") {
                             options(live: true)
                         }
-                        Section("OpenRouter · After a pause") {
+                        Section("OpenRouter · 停顿后识别") {
                             options(live: false)
                         }
                     }
                     .labelsHidden()
                     .accessibilityIdentifier("voice-model")
                 } label: {
-                    Label("Voice input", systemImage: "waveform")
+                    Label("语音输入", systemImage: "waveform")
                 }
                 .frame(minHeight: 48)
             }
@@ -177,16 +218,50 @@ struct ModelPickers: View {
         }
     }
 
+    private func geminiOptions(live: Bool) -> some View {
+        ForEach(GeminiSpeechRecognizer.Model.allCases.filter { $0.isLive == live }, id: \.self) { model in
+            let choice = VoiceChoice.gemini(model)
+            Text(choice.title).tag(choice)
+        }
+    }
+
+    private func openAIOptions(live: Bool) -> some View {
+        ForEach(OpenAISpeechRecognizer.Model.allCases.filter { $0.isLive == live }, id: \.self) { model in
+            let choice = VoiceChoice.openAI(model)
+            Text(choice.title).tag(choice)
+        }
+    }
+
+    private var liveCapabilitySuffix: String {
+        switch session.speechDuringTaskMode {
+        case .smartSteer: "支持随时打断纠偏与过滤语气词"
+        case .parallelQueue: "支持并行排队与随时叫停"
+        case .interruptAlways: "支持实时打断与边说边规划"
+        }
+    }
+
     private var hint: String {
-        if session.isRunning { return "Stop the session to change models." }
+        if session.isRunning { return "请先停止当前会话再切换模型。" }
         switch session.voiceChoice {
-        case .automatic: return "Automatic uses Soniox when a key is available, otherwise Apple Speech."
-        case .apple: return "Apple Speech uses on-device recognition when available."
-        case .soniox: return "Live transcription with your Soniox key."
+        case .automatic: return "自动模式在已配置 Soniox 密钥时优先使用 Soniox，否则使用 Apple 语音识别。"
+        case .apple:
+            return "Apple 语音在设备支持时优先使用本地离线识别，免费且\(liveCapabilitySuffix)。"
+        case .soniox:
+            return "使用你的 Soniox 密钥进行实时语音转写（约 $0.12/小时，\(liveCapabilitySuffix)）。"
+        case .openAI(let model):
+            if model.isLive {
+                return "直连 OpenAI 官方 Realtime API 实时转写，\(liveCapabilitySuffix)。"
+            }
+            return "直连 OpenAI 官方 Transcriptions 接口，在你说完停顿后转写指令。"
+        case .gemini(let model):
+            if model.isLive {
+                return "直连 Google Gemini Live WebSocket 实时语音转写（支持 AI Studio 免费档与 Ultra 每月赠金），\(liveCapabilitySuffix)。"
+            }
+            return "直连 Google Gemini 官方接口，在你说完停顿后转写指令（支持免费档与 Ultra 每月赠金）。"
         case .openRouter(let model):
             return model.isLive
-                ? "Live audio goes to OpenRouter. Requires Realtime access and bills while connected."
-                : "OpenRouter transcribes each command after you pause. Use the Stop button for an immediate stop."
+                ? "实时音频将发送至 OpenRouter，需要 Realtime 权限并按连接时长计费。"
+                : "每次说完停顿后由 OpenRouter 转写指令；如需立即终止，请点击“停止”按钮。"
         }
     }
 }

@@ -80,6 +80,8 @@ public actor AgentLoop {
     private var lastStatus = AgentStatus.listening
     private var assignment: Assignment?
     private var assignmentCount = 0
+    private var sessionMemory: SessionMemory
+    private var memoryEpoch = 0
     /// The turn, local command or pause in progress. Each waits for the one it replaced to
     /// unwind before it starts, so two never use the phone at once.
     private var work: Task<Void, Never>?
@@ -106,7 +108,6 @@ public actor AgentLoop {
     /// after an action nobody waited out (an interrupted batch, a batch that ended in `done`, a
     /// local command) settles before it looks.
     private static let unsettledWindow: TimeInterval = 1.5
-    private static let tapFreshness: TimeInterval = 2
 
     public init(
         phone: any PhoneControl,
@@ -118,6 +119,10 @@ public actor AgentLoop {
         self.model = model
         self.config = config
         self.clock = clock
+        self.sessionMemory = SessionMemory(
+            maxTurns: config.sessionMemoryMaxTurns,
+            maxCharacters: config.sessionMemoryMaxChars
+        )
         (statuses, statusOutput) = AsyncStream.makeStream()
         (metrics, metricsOutput) = AsyncStream.makeStream()
         statusOutput.yield(.listening)
@@ -151,6 +156,24 @@ public actor AgentLoop {
             speechMoved()
             return
         }
+        // Smart live steering: ignore short fillers/noise while active, but immediately cancel
+        // stale in-flight work and steer onto any real user utterance while preserving full context.
+        if config.steersImmediatelyOnSpeech, !isCountingDown, let active = activeTurn,
+           let current = assignment, current.id == active.assignmentID {
+            guard !Transcript.isActiveTaskFiller(heard) else { return }
+            begin(heard, isSpoken: true, at: now)
+            return
+        }
+        // In parallel non-interrupting mode, do not cancel an active turn or in-flight model call
+        // (except during a risky action countdown, which still cancels for safety). Drop short
+        // filler noise and deliver real utterances to the model on its next decision.
+        if !config.interruptsOnSpeech, !isCountingDown, let active = activeTurn,
+           var current = assignment, current.id == active.assignmentID {
+            guard !Transcript.isActiveTaskFiller(heard) else { return }
+            current.pendingUserMessages.append(heard)
+            assignment = current
+            return
+        }
         begin(heard, isSpoken: true, at: now)
     }
 
@@ -160,11 +183,14 @@ public actor AgentLoop {
     private func begin(_ heard: String, isSpoken: Bool, at now: Date) {
         if var corrected = assignment, corrected.acceptsCorrection(at: now, window: config.correctionWindow) {
             // A sentence whose turn died before it ended is replaced, not kept as an instruction line.
-            if corrected.isSpoken { corrected.earlier = corrected.instruction }
+            if corrected.isSpoken {
+                corrected.earlier = SessionMemory.compactInstructionHistory(corrected.instruction)
+            }
             corrected.spoken = heard
             corrected.isSpoken = isSpoken
             corrected.spokenAt = isSpoken ? now : nil
             corrected.endedAt = nil
+            corrected.pendingUserMessages.removeAll()
             assignment = corrected
         } else {
             assignmentCount += 1
@@ -180,6 +206,8 @@ public actor AgentLoop {
             heard: heard,
             startedAt: now,
             spokenAt: assignment.spokenAt,
+            memoryEpoch: memoryEpoch,
+            historyStartIndex: assignment.recordedHistoryCount,
             metrics: TaskMetrics(instruction: assignment.instruction, utteranceReceivedAt: now)
         )
         emit(.thinking(about: heard))
@@ -200,10 +228,27 @@ public actor AgentLoop {
         guard !heard.isEmpty else { return }
         if isCountingDown {
             isCountingDown = false
+            activeTurn = nil
             work?.cancel()
             speechMoved()
             assignment?.endedAt = clock.now()
             emit(.listening)
+            return
+        }
+        // Smart live steering: an urgent correction cue on a partial ("不对", "别点", "等等", "stop", "wait")
+        // immediately freezes stale in-flight actions while keeping the assignment open for the full sentence.
+        if config.steersImmediatelyOnSpeech, activeTurn != nil, assignment?.isSpoken != false {
+            if Transcript.isUrgentCorrectionCue(heard) {
+                activeTurn = nil
+                work?.cancel()
+                speechMoved()
+                assignment?.endedAt = clock.now()
+                emit(.listening)
+            }
+            return
+        }
+        // In parallel non-interrupting mode, partials never interrupt an in-flight background turn.
+        if !config.interruptsOnSpeech, activeTurn != nil, assignment?.isSpoken != false {
             return
         }
         let now = clock.now()
@@ -215,7 +260,7 @@ public actor AgentLoop {
             return
         }
         guard LocalCommand(utterance: heard) == nil else { return }
-        if config.startsWhileSpeaking, Transcript.words(heard).count >= 2 {
+        if config.startsWhileSpeaking, Transcript.hasEnoughForEarlyStart(heard) {
             begin(heard, isSpoken: false, at: now)
             return
         }
@@ -237,6 +282,13 @@ public actor AgentLoop {
         dismiss(showing: .halted("Stopped", detail: ""))
     }
 
+    /// Clears all cross-turn session memory and resets the active task assignment.
+    public func clearMemory() {
+        memoryEpoch += 1
+        sessionMemory.clear()
+        dismiss(showing: .halted("Memory Cleared", detail: ""))
+    }
+
     // MARK: - Work
 
     /// Cancels the work in progress and queues `body` to run once that work has unwound.
@@ -256,6 +308,7 @@ public actor AgentLoop {
     /// Ends the task for good (it will not be corrected), shows `status`, then returns to listening.
     private func dismiss(showing status: AgentStatus) {
         assignment = nil
+        activeTurn = nil
         emit(status)
         startWork { await self.returnToListening() }
     }
@@ -278,19 +331,32 @@ public actor AgentLoop {
         switch command {
         case .stop:
             dismiss(showing: .halted("Stopped", detail: heard))
+        case .clearMemory:
+            memoryEpoch += 1
+            sessionMemory.clear()
+            dismiss(showing: .halted("Memory Cleared", detail: heard))
         case .home:
-            runOnPhone(.home, heard: heard)
+            runOnPhone(.home, heard: heard, preserveMemory: false)
         case .scrollDown:
             // Content further down comes into view when the finger moves up.
-            runOnPhone(.swipe(.up), heard: heard)
+            runOnPhone(.swipe(.up), heard: heard, preserveMemory: config.preservesMemoryOnScroll)
         case .scrollUp:
-            runOnPhone(.swipe(.down), heard: heard)
+            runOnPhone(.swipe(.down), heard: heard, preserveMemory: config.preservesMemoryOnScroll)
         }
     }
 
     /// Halts the current task, then performs one action the user asked for directly.
-    private func runOnPhone(_ action: Action, heard: String) {
-        assignment = nil
+    private func runOnPhone(_ action: Action, heard: String, preserveMemory: Bool = false) {
+        if preserveMemory {
+            let now = clock.now()
+            if activeTurn != nil || assignment?.acceptsCorrection(at: now, window: config.correctionWindow) == true {
+                assignment?.endedAt = now
+            }
+            assignment?.pendingUserMessages.removeAll()
+        } else {
+            assignment = nil
+        }
+        activeTurn = nil
         emit(.acting(action, detail: heard))
         startWork {
             await self.performLocal(action)
@@ -338,6 +404,14 @@ public actor AgentLoop {
             }
         }
         if !Task.isCancelled { noteSentenceEnd(in: &turn) }
+        let finishedForMemory: Bool
+        switch turn.metrics.outcome {
+        case .done, .failed: finishedForMemory = true
+        case .interrupted: finishedForMemory = false
+        }
+        if finishedForMemory, config.sessionMemoryMaxTurns > 0, turn.memoryEpoch == memoryEpoch {
+            recordSessionMemory(for: turn)
+        }
         if activeTurn?.serial == turn.serial {
             if turn.startedAt != turn.spokenAt, let assignment { turn.metrics.instruction = assignment.instruction }
             activeTurn = nil
@@ -352,6 +426,10 @@ public actor AgentLoop {
         turn.metrics.totalTime = clock.now().timeIntervalSince(reference)
         metricsOutput.yield(turn.metrics)
         guard !Task.isCancelled else { return }
+        if let followUp = consumePendingMessages(for: turn.assignmentID) {
+            startFollowUpTurn(followUp, at: clock.now())
+            return
+        }
         await returnToListening()
     }
 
@@ -359,16 +437,17 @@ public actor AgentLoop {
     /// `CancellationError` when the turn was interrupted.
     private func pursue(_ turn: inout Turn) async throws {
         var observation = try await firstLook()
+        if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
         var lookedAt = clock.now()
         while true {
-            emit(.thinking(about: heard(in: turn)))
+            emit(.thinking(about: pendingOrHeard(in: turn)))
             let before = observation
             let performed = turn.metrics.actions
             let end = try await runBatch(decidedFrom: observation, turn: &turn)
             if case .done = end { return }
             // Checked before settling and looking, which would only delay the error. Calls
             // made while the user was speaking are bounded by the speech itself.
-            guard turn.metrics.modelCalls - turn.metrics.earlyModelCalls < config.maxModelCalls else {
+            if config.maxModelCalls > 0, turn.metrics.modelCalls - turn.metrics.earlyModelCalls >= config.maxModelCalls {
                 throw TaskFailure.limit("Stopped after \(config.maxModelCalls) model calls without finishing")
             }
             switch end {
@@ -381,11 +460,12 @@ public actor AgentLoop {
             case .askAgain, .lookAgain(afterTouching: false):
                 observation = try await onPhone { try await self.phone.observe(includeImage: true) }
             case .lookAgain(afterTouching: true) where lastTouchDrewItsScreen:
-                observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+                observation = try await observeAfterLaunch()
                 unsettledSince = nil
             case .lookAgain(afterTouching: true):
                 observation = try await settledLook()
             }
+            if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
             if turn.metrics.actions > performed {
                 noteTapResult(before: before, after: observation, turn: &turn)
             } else if !before.sameControls(as: observation) {
@@ -393,6 +473,21 @@ public actor AgentLoop {
             }
             lookedAt = clock.now()
         }
+    }
+
+    /// Reads the screen after `open` or `open_url`. If the freshly launched app is still on a
+    /// cold-start black/splash frame (`elements.isEmpty`), retries briefly (up to 2 times) so the
+    /// first real UI tree loads before calling the cloud model.
+    private func observeAfterLaunch() async throws -> Observation {
+        var observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+        guard observation.elements.isEmpty else { return observation }
+        for delay in [0.45, 0.75] {
+            try await clock.sleep(seconds: delay)
+            try Task.checkCancellation()
+            observation = try await onPhone { try await self.phone.observe(includeImage: true) }
+            if !observation.elements.isEmpty { break }
+        }
+        return observation
     }
 
     /// Waits, with the configured strategy, for the screen to stop changing.
@@ -464,16 +559,49 @@ public actor AgentLoop {
         guard let assignment, try owns(turn) else { throw CancellationError() }
         noteSentenceEnd(in: &turn)
         let early = !assignment.isSpoken
-        if PostComposer.requested(assignment.spoken, on: observation) {
+        if assignment.pendingUserMessages.isEmpty, PostComposer.requested(assignment.spoken, on: observation) {
             if early {
                 _ = try await speechAfter(assignment.spoken, for: turn)
                 return .askAgain
             }
             return try await openPostComposer(on: observation, turn: &turn)
         }
+        let deliveredPending = assignment.pendingUserMessages
+        let requestInstruction = assignment.instruction
+        let shouldCompressHistory = config.sessionMemoryMaxTurns > 0
+            || assignment.history.count > SessionMemory.defaultMaxHistorySteps
+        let (liveCompressedSummary, requestHistory) = shouldCompressHistory
+            ? SessionMemory.compressTaskHistory(assignment.history)
+            : (nil, assignment.history)
+        let compressedSummaryParts = assignment.archivedTaskSummaries + (liveCompressedSummary.map { [$0] } ?? [])
+        let compressedHistorySummary = compressedSummaryParts.joined(separator: "; ")
+        if !deliveredPending.isEmpty {
+            self.assignment?.pendingUserMessages.removeAll()
+            for message in deliveredPending {
+                let existing = self.assignment?.instruction ?? ""
+                self.assignment?.earlier = SessionMemory.compactInstructionHistory(existing)
+                self.assignment?.spoken = message
+            }
+            turn.deliveredMessages.append(contentsOf: deliveredPending)
+            turn.metrics.instruction = self.assignment?.instruction ?? requestInstruction
+        }
+        let sendObservation = prepareObservationForModel(
+            observation,
+            instruction: requestInstruction,
+            forceScreenshot: turn.forceScreenshotNextLook
+        )
+        let omittedScreenshot = sendObservation.jpeg == nil && observation.jpeg != nil
+        turn.forceScreenshotNextLook = false
         let request = ModelRequest(
-            instruction: assignment.instruction, observation: observation, history: assignment.history,
-            sentenceUnfinished: early
+            instruction: requestInstruction,
+            observation: sendObservation,
+            history: requestHistory,
+            sentenceUnfinished: early,
+            sessionMemory: config.sessionMemoryMaxTurns > 0 ? sessionMemory.render() : [],
+            pendingUserMessages: deliveredPending,
+            userContext: config.userContext,
+            compressedHistorySummary: compressedHistorySummary,
+            textOnlyMode: omittedScreenshot
         )
         turn.metrics.modelCalls += 1
         if early { turn.metrics.earlyModelCalls += 1 }
@@ -497,16 +625,19 @@ public actor AgentLoop {
     /// while the user is still speaking".
     private func carryOut(
         _ reply: ReplyEvents,
-        decidedFrom observation: Observation,
+        decidedFrom initialObservation: Observation,
         askedWhileHearing: String?,
         openingPost: Bool = false,
         turn: inout Turn
     ) async throws -> BatchEnd {
+        var observation = initialObservation
         var trust = ScreenTrust.asObserved
         var announcedRisk: String?
         var sawAction = false
         var touchedPhone = false
         var expectsEditor = false
+        var lastBatchActionWasTap = false
+        var lastBatchActionWasSwipe = false
         // Nil once the sentence has ended as the model heard it; the reply is then an ordinary one.
         var heardThen = askedWhileHearing
         do {
@@ -551,6 +682,7 @@ public actor AgentLoop {
                     }
                     record(CompletedStep(action: action), for: turn.assignmentID)
                     end(turn.assignmentID)
+                    turn.doneSummary = summary
                     turn.isDone = true
                     emit(.done(turn.answer ?? summary))
                 case .say(let text):
@@ -559,9 +691,128 @@ public actor AgentLoop {
                     emit(.acting(action, detail: text))
                 case .confirm(let what):
                     announcedRisk = what
+                case .tapText(let label):
+                    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedLabel.isEmpty else {
+                        record(CompletedStep(action: action, outcome: "failed: empty tap_text label"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
+                        throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+                    }
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    guard let resolved = try await resolveTapText(
+                        trimmedLabel,
+                        currentObservation: observation,
+                        trust: trust
+                    ) else {
+                        record(CompletedStep(action: action, outcome: "not found on current screen"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    observation = resolved.observation
+                    if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
+                    let resolvedTap = Action.tap(element: resolved.element.index)
+                    if let risk = announcedRisk ?? RiskGate.risk(of: resolvedTap, in: observation) {
+                        if hasPendingUserMessages(for: turn.assignmentID) {
+                            return .lookAgain(afterTouching: touchedPhone)
+                        }
+                        if config.confirmationSeconds > 0 {
+                            try await countDown(to: risk)
+                        }
+                    }
+                    announcedRisk = nil
+                    emit(.acting(action, detail: heard(in: turn)))
+                    try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
+                    expectsEditor = resolved.element.editorKind != nil
+                    touchedPhone = true
+                    lastBatchActionWasTap = true
+                    lastBatchActionWasSwipe = false
+                    trust = ScreenTrust.asObserved.after(resolvedTap, decidedFrom: observation)
+                    if trust != .asObserved { turn.unconfirmedEditor = nil }
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: true)
+                    }
+                case .scrollToText(let label):
+                    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedLabel.isEmpty else {
+                        record(CompletedStep(action: action, outcome: "failed: empty scroll_to_text label"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
+                        throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+                    }
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    emit(.acting(action, detail: heard(in: turn)))
+                    let scrollResult = try await resolveScrollToText(
+                        trimmedLabel,
+                        currentObservation: observation,
+                        trust: trust,
+                        turn: &turn
+                    )
+                    if scrollResult.scrolled { touchedPhone = true }
+                    guard let resolved = scrollResult.match else {
+                        record(CompletedStep(action: action, outcome: "not found after scrolling"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    observation = resolved.observation
+                    if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
+                    let resolvedTap = Action.tap(element: resolved.element.index)
+                    if let risk = announcedRisk ?? RiskGate.risk(of: resolvedTap, in: observation) {
+                        if hasPendingUserMessages(for: turn.assignmentID) {
+                            return .lookAgain(afterTouching: true)
+                        }
+                        if config.confirmationSeconds > 0 {
+                            try await countDown(to: risk)
+                        }
+                    }
+                    announcedRisk = nil
+                    try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
+                    expectsEditor = resolved.element.editorKind != nil
+                    touchedPhone = true
+                    lastBatchActionWasTap = true
+                    lastBatchActionWasSwipe = false
+                    trust = ScreenTrust.asObserved.after(resolvedTap, decidedFrom: observation)
+                    if trust != .asObserved { turn.unconfirmedEditor = nil }
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: true)
+                    }
                 default:
-                    guard trust.permits(action) else { return .lookAgain(afterTouching: touchedPhone) }
-                    guard turn.metrics.actions < config.maxActions else {
+                    if case .wait = action, hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    // Continuous-batch recovery:
+                    // 1) After tapping a fake search button (e.g. Meituan/Taobao search bar that navigates
+                    //    to a search page), check locally whether the keyboard or a text field is now ready
+                    //    so `tap_text "搜索" -> clear_text/type -> enter` runs seamlessly in one batch!
+                    // 2) Allow consecutive `swipe` actions in one batch for fast multi-page scrolling.
+                    var permitted = trust.permits(action)
+                    if !permitted {
+                        if (action.isTextEntry), lastBatchActionWasTap {
+                            if let readyObs = try await ensureTextInputReady(turn: &turn) {
+                                observation = readyObs
+                                if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
+                                trust = .focusOnly
+                                permitted = true
+                            } else {
+                                turn.forceScreenshotNextLook = true
+                                return .lookAgain(afterTouching: touchedPhone)
+                            }
+                        } else if case .swipe = action, lastBatchActionWasSwipe {
+                            try await clock.sleep(seconds: 0.18)
+                            try Task.checkCancellation()
+                            permitted = true
+                        }
+                    }
+                    guard permitted else { return .lookAgain(afterTouching: touchedPhone) }
+                    if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
                         throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
                     }
                     if let problem = observation.problem(with: action) {
@@ -578,15 +829,23 @@ public actor AgentLoop {
                         record(CompletedStep(action: action, outcome: conflict), for: turn.assignmentID)
                         return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
                     }
-                    if config.confirmationSeconds > 0, let risk = announcedRisk ?? RiskGate.risk(of: action, in: observation) {
-                        try await countDown(to: risk)
+                    if let risk = announcedRisk ?? RiskGate.risk(of: action, in: observation) {
+                        // Never start a risky action if the user already spoke a new message in
+                        // parallel that the model has not seen yet.
+                        if hasPendingUserMessages(for: turn.assignmentID) {
+                            return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
+                        }
+                        if config.confirmationSeconds > 0 {
+                            try await countDown(to: risk)
+                        }
                     }
                     announcedRisk = nil
                     // Taps that follow in the same reply go to the phone with this one, as
                     // long as each would have been performed anyway: see `tapsTogether`.
                     var together = [action]
                     var trustAfter = trust.after(action, decidedFrom: observation)
-                    while action.isTap, together.count < config.maxTapsTogether {
+                    while action.isTap, together.count < config.maxTapsTogether,
+                          !hasPendingUserMessages(for: turn.assignmentID) {
                         if trustAfter == .asObserved, config.tapGatherPause > 0 {
                             await reply.waitForArrival(upTo: config.tapGatherPause)
                             try Task.checkCancellation()
@@ -596,7 +855,8 @@ public actor AgentLoop {
                         }
                         let performed = turn.metrics.actions + together.count
                         guard let next = reply.takeArrivedAction(where: { tap in
-                            guard tap.isTap, trustAfter.permits(tap), performed < config.maxActions,
+                            guard tap.isTap, trustAfter.permits(tap),
+                                  (config.maxActions <= 0 || performed < config.maxActions),
                                   observation.problem(with: tap) == nil,
                                   turn.missedPoint?.repeats(tap) != true,
                                   !observation.repeatsEditorTap(tap, missed: turn.unconfirmedEditor),
@@ -608,12 +868,14 @@ public actor AgentLoop {
                         together.append(next)
                         trustAfter = trustAfter.after(next, decidedFrom: observation)
                     }
-                    if action.isTap, clock.now().timeIntervalSince(observation.capturedAt) >= Self.tapFreshness {
+                    if action.isTap, config.tapFreshness > 0,
+                       clock.now().timeIntervalSince(observation.capturedAt) >= config.tapFreshness {
                         let fresh = try await onPhone { try await self.phone.observe(includeImage: false) }
                         guard (!openingPost || PostComposer.button(on: fresh) != nil),
                               together.allSatisfy({ fresh.stillShows($0, from: observation) }) else {
                             record(CompletedStep(action: action, outcome: "not tapped: target changed; choose from the new screen"),
                                    for: turn.assignmentID)
+                            turn.forceScreenshotNextLook = true
                             return .lookAgain(afterTouching: touchedPhone)
                         }
                         if let asked = heardThen, try speech(since: asked, for: turn) == .revised {
@@ -625,7 +887,14 @@ public actor AgentLoop {
                     expectsEditor = together.last.flatMap { observation.target(of: $0)?.editorKind } != nil
                     if trustAfter != .asObserved { turn.unconfirmedEditor = nil }
                     touchedPhone = true
+                    lastBatchActionWasTap = action.isTap
+                    if case .swipe = action { lastBatchActionWasSwipe = true } else { lastBatchActionWasSwipe = false }
                     trust = trustAfter
+                    // If a new user message arrived in parallel while this action was running,
+                    // pause this batch after the finished action so the very next model call sees it.
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: true)
+                    }
                 }
             }
         } catch {
@@ -734,13 +1003,15 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .confirm, .type, .enter:
+        case .done, .say, .confirm, .type, .clearText, .enter, .openURL:
             return true
         case .wait, .swipe, .home:
             return false
         case .open(let app):
             return Transcript.endsInside(heard, name: app)
-        case .tap, .tapPoint:
+        case .tapText(let label), .scrollToText(let label):
+            return Transcript.endsInside(heard, name: label)
+        case .tap, .tapPoint, .doubleTap, .longPress:
             // In X, "create a new…" can still mean a post or a message.
             if PostComposer.isX(observation) { return true }
             if case .tapPoint(let x, let y) = action, !observation.isOnKeypad(x: x, y: y) { return true }
@@ -761,6 +1032,92 @@ public actor AgentLoop {
     private func heard(in turn: Turn) -> String {
         guard let assignment, assignment.id == turn.assignmentID, activeTurn?.serial == turn.serial else { return turn.heard }
         return assignment.spoken
+    }
+
+    /// Shows the newest pending user message when one is about to be delivered on the next call,
+    /// otherwise the turn's current transcript.
+    private func pendingOrHeard(in turn: Turn) -> String {
+        if let assignment, assignment.id == turn.assignmentID, let latest = assignment.pendingUserMessages.last {
+            return latest
+        }
+        return heard(in: turn)
+    }
+
+    private func hasPendingUserMessages(for assignmentID: Int) -> Bool {
+        guard let assignment, assignment.id == assignmentID else { return false }
+        return !assignment.pendingUserMessages.isEmpty
+    }
+
+    private func consumePendingMessages(for assignmentID: Int) -> String? {
+        guard var current = assignment, current.id == assignmentID, !current.pendingUserMessages.isEmpty else {
+            return nil
+        }
+        let messages = current.pendingUserMessages
+        current.pendingUserMessages.removeAll()
+        assignment = current
+        return messages.joined(separator: "\n")
+    }
+
+    /// Immediately starts a fresh follow-up turn for user messages that arrived right as the
+    /// previous turn completed (`done` or error), preserving full `SessionMemory`.
+    private func startFollowUpTurn(_ heard: String, at now: Date) {
+        assignmentCount += 1
+        let nextAssignment = Assignment(id: assignmentCount, spoken: heard, isSpoken: true, spokenAt: now)
+        assignment = nextAssignment
+        turnCount += 1
+        activeTurn = (turnCount, nextAssignment.id)
+        let nextTurn = Turn(
+            serial: turnCount,
+            assignmentID: nextAssignment.id,
+            heard: heard,
+            startedAt: now,
+            spokenAt: now,
+            memoryEpoch: memoryEpoch,
+            historyStartIndex: 0,
+            metrics: TaskMetrics(instruction: nextAssignment.instruction, utteranceReceivedAt: now)
+        )
+        emit(.thinking(about: heard))
+        let previous = work
+        unfinishedWork += 1
+        work = Task {
+            await previous?.value
+            await self.run(nextTurn)
+            self.unfinishedWork -= 1
+        }
+    }
+
+    private func recordSessionMemory(for turn: Turn) {
+        let steps: [CompletedStep]
+        let recordedInstruction: String
+        if let current = assignment, current.id == turn.assignmentID {
+            let startIndex = min(turn.historyStartIndex, current.history.count)
+            steps = Array(current.history[startIndex...])
+            assignment?.recordedHistoryCount = current.history.count
+            if turn.historyStartIndex == 0 {
+                recordedInstruction = current.instruction
+            } else {
+                recordedInstruction = ([turn.heard] + turn.deliveredMessages).joined(separator: "\n")
+            }
+        } else {
+            steps = []
+            recordedInstruction = ([turn.heard] + turn.deliveredMessages).joined(separator: "\n")
+        }
+        let outcomeText: String
+        switch turn.metrics.outcome {
+        case .done:
+            outcomeText = turn.doneSummary ?? "Done"
+        case .failed(let detail):
+            outcomeText = "error: \(detail)"
+        case .interrupted:
+            outcomeText = "interrupted"
+        }
+        sessionMemory.record(SessionMemory.Entry(
+            instruction: recordedInstruction,
+            appBundleID: turn.lastAppBundleID,
+            steps: steps,
+            answer: turn.answer,
+            outcome: outcomeText
+        ))
     }
 
     /// Shows the seconds left, once per second, before a risky action. Throws
@@ -802,7 +1159,10 @@ public actor AgentLoop {
             throw failure
         }
         unsettledSince = clock.now()
-        if case .open? = actions.last { lastTouchDrewItsScreen = true } else { lastTouchDrewItsScreen = false }
+        switch actions.last {
+        case .open?, .openURL?: lastTouchDrewItsScreen = true
+        default: lastTouchDrewItsScreen = false
+        }
         for action in actions { record(CompletedStep(action: action, target: target(action)), for: turn.assignmentID) }
         turn.metrics.actions += actions.count
         if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
@@ -823,18 +1183,188 @@ public actor AgentLoop {
         }
     }
 
+    private func prepareObservationForModel(
+        _ observation: Observation,
+        instruction: String,
+        forceScreenshot: Bool
+    ) -> Observation {
+        switch config.visionPolicy {
+        case .always:
+            return observation
+        case .onDemand:
+            if observation.needsScreenshot(instruction: instruction, forceScreenshot: forceScreenshot) {
+                return observation
+            }
+            var stripped = observation
+            stripped.jpeg = nil
+            return stripped
+        case .textOnly:
+            if observation.elements.isEmpty || forceScreenshot {
+                return observation
+            }
+            var stripped = observation
+            stripped.jpeg = nil
+            return stripped
+        }
+    }
+
+    /// Resolves a semantic `tap_text "<label>"` action locally: checks the current trusted screen
+    /// first, and after page-changing actions polls lightweight tree snapshots so multi-page plans
+    /// execute on-phone without extra cloud model round trips.
+    private func resolveTapText(
+        _ label: String,
+        currentObservation: Observation,
+        trust: ScreenTrust
+    ) async throws -> (element: ScreenElement, observation: Observation)? {
+        if trust == .asObserved, let hit = currentObservation.bestMatch(forText: label) {
+            return (hit, currentObservation)
+        }
+        // Screen changed (e.g. after open/tap): allow a short transition settle, then poll tree-only.
+        if unsettledSince != nil && !lastTouchDrewItsScreen {
+            try await clock.sleep(seconds: 0.20)
+            try Task.checkCancellation()
+        }
+        var latest = try await onPhone { try await self.phone.observe(includeImage: false) }
+        if let hit = latest.bestMatch(forText: label) {
+            return (hit, latest)
+        }
+        // Retry briefly in case the new page is still loading its controls.
+        for _ in 0..<2 {
+            try await clock.sleep(seconds: 0.25)
+            try Task.checkCancellation()
+            latest = try await onPhone { try await self.phone.observe(includeImage: false) }
+            if let hit = latest.bestMatch(forText: label) {
+                return (hit, latest)
+            }
+        }
+        return nil
+    }
+
+    private func performTapText(
+        _ tapAction: Action,
+        originalAction: Action,
+        originalLabel: String,
+        decidedFrom observation: Observation,
+        turn: inout Turn
+    ) async throws {
+        let targetName = observation.target(of: tapAction)?.label ?? originalLabel
+        do {
+            try await phone.perform(tapAction, decidedFrom: observation)
+        } catch {
+            if Task.isCancelled {
+                unsettledSince = clock.now()
+                record(CompletedStep(action: originalAction, target: targetName,
+                                     outcome: "interrupted; it may not have happened"),
+                       for: turn.assignmentID)
+                throw CancellationError()
+            }
+            let failure = TaskFailure.phone(TaskFailure.describe(error))
+            record(CompletedStep(action: originalAction, target: targetName,
+                                 outcome: "failed: \(failure.detail)"),
+                   for: turn.assignmentID)
+            throw failure
+        }
+        unsettledSince = clock.now()
+        lastTouchDrewItsScreen = false
+        record(CompletedStep(action: originalAction, target: targetName), for: turn.assignmentID)
+        turn.metrics.actions += 1
+        if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
+        try Task.checkCancellation()
+    }
+
+    /// Scrolls locally up to `maxScrolls` pages searching for a control matching `label`, so
+    /// finding lower list items runs in one turn without cloud round trips on every scroll.
+    private func resolveScrollToText(
+        _ label: String,
+        currentObservation: Observation,
+        trust: ScreenTrust,
+        turn: inout Turn,
+        maxScrolls: Int = 5
+    ) async throws -> (match: (element: ScreenElement, observation: Observation)?, scrolled: Bool) {
+        if trust == .asObserved, let hit = currentObservation.bestMatch(forText: label) {
+            return ((hit, currentObservation), false)
+        }
+        if unsettledSince != nil && !lastTouchDrewItsScreen {
+            try await clock.sleep(seconds: 0.18)
+            try Task.checkCancellation()
+        }
+        var latest = try await onPhone { try await self.phone.observe(includeImage: false) }
+        if let hit = latest.bestMatch(forText: label) {
+            return ((hit, latest), false)
+        }
+        var scrolled = false
+        for _ in 0..<maxScrolls {
+            if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
+                throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+            }
+            if hasPendingUserMessages(for: turn.assignmentID) {
+                return (nil, scrolled)
+            }
+            try await onPhone { try await self.phone.perform(.swipe(.up), decidedFrom: latest) }
+            unsettledSince = clock.now()
+            lastTouchDrewItsScreen = false
+            turn.metrics.actions += 1
+            scrolled = true
+            try await clock.sleep(seconds: 0.22)
+            try Task.checkCancellation()
+            let next = try await onPhone { try await self.phone.observe(includeImage: false) }
+            if let hit = next.bestMatch(forText: label) {
+                return ((hit, next), true)
+            }
+            if next.elements == latest.elements {
+                break // Reached bottom of list.
+            }
+            latest = next
+        }
+        return (nil, scrolled)
+    }
+
+    /// Checks whether a tap (such as tapping a fake search button in Meituan/Taobao) opened a
+    /// screen with an active keyboard or visible search/text field, focusing the field if needed.
+    private func ensureTextInputReady(turn: inout Turn) async throws -> Observation? {
+        if unsettledSince != nil && !lastTouchDrewItsScreen {
+            try await clock.sleep(seconds: 0.18)
+            try Task.checkCancellation()
+        }
+        let fresh = try await onPhone { try await self.phone.observe(includeImage: false) }
+        if fresh.keyboardVisible {
+            return fresh
+        }
+        if let field = fresh.elements.first(where: { $0.kind == "SearchField" })
+            ?? fresh.elements.first(where: \.isTextInput) {
+            if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
+                throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+            }
+            let focusTap = Action.tap(element: field.index)
+            try await onPhone { try await self.phone.perform(focusTap, decidedFrom: fresh) }
+            unsettledSince = clock.now()
+            lastTouchDrewItsScreen = false
+            record(CompletedStep(action: focusTap, target: field.label), for: turn.assignmentID)
+            turn.metrics.actions += 1
+            try await clock.sleep(seconds: 0.15)
+            try Task.checkCancellation()
+            return fresh
+        }
+        return nil
+    }
+
     private func noteTapResult(before: Observation, after: Observation, turn: inout Turn) {
         let previousPoint = turn.missedPoint
         turn.missedPoint = nil
         guard assignment?.id == turn.assignmentID, let step = assignment?.history.last,
-              step.action.isTap, step.outcome == "ok", let index = assignment?.history.indices.last else { return }
+              (step.action.isTap || { if case .tapText = step.action { return true }; return false }()),
+              step.outcome == "ok", let index = assignment?.history.indices.last else { return }
         if let target = before.target(of: step.action), target.editorKind != nil {
             let opened = after.openedEditor(since: before)
-            if !opened, before.appBundleID == after.appBundleID { turn.unconfirmedEditor = target }
+            if !opened, before.appBundleID == after.appBundleID {
+                turn.unconfirmedEditor = target
+                turn.forceScreenshotNextLook = true
+            }
             assignment?.history[index].outcome = opened
                 ? "editor opened" : "touch sent, no editor visible; check the screen before continuing"
         } else if before.sameControls(as: after), ScreenTrust.asObserved.after(step.action, decidedFrom: before) == .unknown {
             assignment?.history[index].outcome = "touch sent, controls unchanged; do not blindly repeat"
+            turn.forceScreenshotNextLook = true
             if case .tapPoint(let x, let y) = step.action, !before.keyboardVisible {
                 turn.missedPoint = MissedPoint(x: x, y: y, previous: previousPoint)
             }
@@ -842,10 +1372,25 @@ public actor AgentLoop {
     }
 
     /// Adds a step to the history of the assignment a turn belongs to. A turn that outlived its
-    /// assignment (the user dismissed it) records nothing.
+    /// assignment (the user dismissed it) records nothing. Compacts very long in-memory histories
+    /// automatically so unlimited tasks stay bounded in RAM.
     private func record(_ step: CompletedStep, for assignmentID: Int) {
         guard assignment?.id == assignmentID else { return }
         assignment?.history.append(step)
+        let compactThreshold = 120
+        let retainRecent = 40
+        if let count = assignment?.history.count, count > compactThreshold {
+            let dropCount = count - retainRecent
+            let dropped = Array(assignment!.history.prefix(dropCount))
+            assignment!.history.removeFirst(dropCount)
+            assignment!.recordedHistoryCount = max(0, assignment!.recordedHistoryCount - dropCount)
+            if let summary = SessionMemory.summarizeDroppedSteps(dropped, omittedCount: dropCount) {
+                assignment!.archivedTaskSummaries.append(summary)
+                if assignment!.archivedTaskSummaries.count > 4 {
+                    assignment!.archivedTaskSummaries.removeFirst(assignment!.archivedTaskSummaries.count - 4)
+                }
+            }
+        }
     }
 
     /// Marks an assignment as ended now, which starts its correction window.
@@ -904,6 +1449,12 @@ private struct Assignment {
     var spokenAt: Date?
     /// Steps performed for this instruction across all of its turns, oldest first.
     var history: [CompletedStep] = []
+    /// Rolled-up summaries of steps compacted out of `history` during ultra-long unlimited tasks.
+    var archivedTaskSummaries: [String] = []
+    /// Number of steps already recorded into `SessionMemory` from earlier finished turns on this assignment.
+    var recordedHistoryCount = 0
+    /// Finished user utterances captured in parallel while a turn on this assignment is active.
+    var pendingUserMessages: [String] = []
     /// When the last turn ended; nil while one is running.
     var endedAt: Date?
 
@@ -925,6 +1476,16 @@ private struct Turn: Sendable {
     let startedAt: Date
     /// When the sentence ended; nil while a turn started early is still hearing it.
     var spokenAt: Date?
+    /// Snapshot of `AgentLoop.memoryEpoch` when this turn started, preventing cleared-memory races.
+    let memoryEpoch: Int
+    /// Index in `assignment.history` where this turn's unrecorded steps begin.
+    let historyStartIndex: Int
+    /// Parallel user messages folded into this turn after delivery.
+    var deliveredMessages: [String] = []
+    /// Last non-empty foreground app bundle ID observed during this turn.
+    var lastAppBundleID = ""
+    /// Summary emitted by `.done`, if any.
+    var doneSummary: String?
     var metrics: TaskMetrics
     var firstEmittedAt: Date?
     var firstPerformedAt: Date?
@@ -934,6 +1495,8 @@ private struct Turn: Sendable {
     var answer: String?
     /// Whether the model has declared the instruction complete.
     var isDone = false
+    /// When `true`, forces attaching a screenshot on the next cloud model call even in `.onDemand`/`.textOnly` mode.
+    var forceScreenshotNextLook = false
 }
 
 /// A look at the screen taken while the user was still speaking.

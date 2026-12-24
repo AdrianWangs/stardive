@@ -1,11 +1,22 @@
 import Foundation
 
+/// Controls when screenshots are attached to cloud model requests alongside the element tree.
+public enum VisionPolicy: String, CaseIterable, Sendable, Equatable, Codable {
+    /// Always attach the screenshot (maximum visual context, highest token/latency cost).
+    case always
+    /// Omit screenshots when the accessibility element tree is rich and clean; automatically
+    /// attach the screenshot for browsers/WebViews, sparse screens, visual questions, or retries.
+    case onDemand
+    /// Send only the element tree unless the screen reports zero visible elements.
+    case textOnly
+}
+
 /// Limits and timings of an `AgentLoop`.
 public struct AgentLoopConfig: Sendable {
-    /// Phone actions one task may perform before it is stopped with an error.
+    /// Phone actions one task may perform before it is stopped with an error. `<= 0` disables the limit.
     public var maxActions: Int
     /// Model calls one task may make before it is stopped with an error. A task always makes
-    /// its first call.
+    /// its first call. `<= 0` disables the limit.
     public var maxModelCalls: Int
     /// Length of the cancellable countdown in whole seconds. Zero skips the countdown
     /// but risky actions still wait for the end of the sentence.
@@ -35,6 +46,32 @@ public struct AgentLoopConfig: Sendable {
     /// How long a tap waits for the next line of the reply, so that taps on a keypad go to the
     /// phone together. Only spent while the screen is still as the model saw it.
     public var tapGatherPause: TimeInterval
+    /// When `true` (default), new speech cancels the running task immediately.
+    /// When `false`, foreground listening runs in parallel without cancelling in-flight actions
+    /// or model calls; finished utterances are delivered to the model via `pendingUserMessages`
+    /// so the model decides whether to continue, adjust, or pivot.
+    public var interruptsOnSpeech: Bool
+    /// When `true`, enables smart live steering during an active task: short fillers/noise are
+    /// ignored, urgent correction cues on partials freeze stale work immediately, and any real
+    /// finished utterance cancels in-flight stale model calls/waits to steer onto the new direction
+    /// right away while preserving full task history and session memory.
+    public var steersImmediatelyOnSpeech: Bool
+    /// When `true`, local `scrollDown` and `scrollUp` commands do not wipe the active task
+    /// assignment or cross-turn `SessionMemory`.
+    public var preservesMemoryOnScroll: Bool
+    /// Maximum number of completed/halted turns retained in cross-turn `SessionMemory`.
+    /// `0` disables `SessionMemory` for backwards compatibility.
+    public var sessionMemoryMaxTurns: Int
+    /// Maximum total characters rendered by `SessionMemory` before older turns are automatically
+    /// compressed into rolling `[Earlier]` summary lines.
+    public var sessionMemoryMaxChars: Int
+    /// Persistent user profile, preferences, addresses, and standing instructions injected into each prompt.
+    public var userContext: String
+    /// Controls whether screenshots are always attached, attached on demand, or omitted when elements exist.
+    public var visionPolicy: VisionPolicy
+    /// Maximum age (seconds) of an observation before a tap re-verifies the element tree first.
+    /// Set `<= 0` to skip pre-tap re-verification.
+    public var tapFreshness: TimeInterval
 
     public init(
         maxActions: Int = 25,
@@ -48,7 +85,15 @@ public struct AgentLoopConfig: Sendable {
         maxEarlyModelCalls: Int = 8,
         earlyLookLifetime: TimeInterval = 2,
         maxTapsTogether: Int = 8,
-        tapGatherPause: TimeInterval = 0.04
+        tapGatherPause: TimeInterval = 0.04,
+        interruptsOnSpeech: Bool = true,
+        steersImmediatelyOnSpeech: Bool = false,
+        preservesMemoryOnScroll: Bool = false,
+        sessionMemoryMaxTurns: Int = 0,
+        sessionMemoryMaxChars: Int = 3200,
+        userContext: String = "",
+        visionPolicy: VisionPolicy = .always,
+        tapFreshness: TimeInterval = 2
     ) {
         self.maxActions = maxActions
         self.maxModelCalls = maxModelCalls
@@ -62,5 +107,13 @@ public struct AgentLoopConfig: Sendable {
         self.earlyLookLifetime = earlyLookLifetime
         self.maxTapsTogether = maxTapsTogether
         self.tapGatherPause = tapGatherPause
+        self.interruptsOnSpeech = interruptsOnSpeech
+        self.steersImmediatelyOnSpeech = steersImmediatelyOnSpeech
+        self.preservesMemoryOnScroll = preservesMemoryOnScroll
+        self.sessionMemoryMaxTurns = sessionMemoryMaxTurns
+        self.sessionMemoryMaxChars = sessionMemoryMaxChars
+        self.userContext = userContext
+        self.visionPolicy = visionPolicy
+        self.tapFreshness = tapFreshness
     }
 }

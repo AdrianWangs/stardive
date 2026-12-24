@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `tap_points` method.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points`, `observe`, and fast direct image capture.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import XCTest
@@ -123,7 +123,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
     ///
     /// Every step is probed: the selectors are private, and a wrong assumption
     /// here is a launch-time crash rather than a slow stream.
-    private static func grabJPEGFrame() -> (image: UIImage, jpeg: Data)? {
+    private static func grabJPEGFrame(quality: Double = captureJPEGQuality) -> (image: UIImage, jpeg: Data)? {
         if jpegCaptureAvailable == false { return nil }
 
         // These selectors were read out of a current Xcode SDK; an older OS
@@ -154,7 +154,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
             var diag: NSString?
             guard let encoding = ObjCException.makeImageEncoding(encodingClass,
                                                                  uti: "public.jpeg",
-                                                                 quality: captureJPEGQuality,
+                                                                 quality: quality,
                                                                  diagnosis: &diag) else {
                 failStep = "makeImageEncoding returned nil [\(diag ?? "no diagnosis")]"; return
             }
@@ -244,6 +244,27 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
                                         : "📷 off-main capture failed (\(raised ?? "no frame")) — stream captures on the main thread")
         }
         return img
+    }
+
+    /// Stardive addition (vendor/VENDORED.md): fast screen capture avoiding the PNG
+    /// encode/decode round-trip of `XCUIScreen.main.screenshot().image`. When `jpegQuality`
+    /// is non-nil (JPEG output), uses direct `testmanagerd` / preferred-encoding JPEG capture
+    /// first; when nil (lossless PNG output), extracts the raw bitmap via `internalImage.platformImage`.
+    static func captureFastImage(jpegQuality: Double?) -> UIImage? {
+        if let q = jpegQuality, let frame = Self.grabJPEGFrame(quality: q) {
+            return frame.image
+        }
+        let shot = XCUIScreen.main.screenshot()
+        var fast: UIImage?
+        _ = ObjCException.catching {
+            guard shot.responds(to: #selector(XCUIScreenshot.internalImage)),
+                  let xctImage = shot.internalImage(),
+                  xctImage.responds(to: #selector(XCTImage.platformImage)),
+                  let img = xctImage.platformImage(),
+                  img.cgImage != nil else { return }
+            fast = img
+        }
+        return fast ?? shot.image
     }
 
     /// One screen frame, cheapest path first: a JPEG the capture side
@@ -1009,7 +1030,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
     /// runs directly on the RPC queue — no main-thread hop, so it can't be delayed
     /// by (or delay) a slow UI action.
     private static let mainThreadMethods: Set<String> = [
-        "tap", "tap_points", "double_tap", "long_press", "swipe", "scroll", "drag",
+        "tap", "tap_points", "observe", "double_tap", "long_press", "swipe", "scroll", "drag",
         "page", "page_down", "page_up", "collect",
         "type", "clear_text", "screenshot", "page_source", "view_tree", "ui_tree",
         "scroll_to_element", "scroll_to", "find_element", "tap_element", "find_and_tap",

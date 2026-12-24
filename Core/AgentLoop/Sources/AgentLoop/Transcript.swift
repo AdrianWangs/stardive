@@ -25,11 +25,100 @@ enum Transcript {
         return Array(later.prefix(earlier.count - 1)) == Array(earlier.dropLast())
     }
 
+    /// Whether `text` has enough spoken content to start a turn before the sentence ends:
+    /// at least two space-separated words, or at least four CJK characters (scripts that do
+    /// not separate words with spaces).
+    static func hasEnoughForEarlyStart(_ text: String) -> Bool {
+        if words(text).count >= 2 { return true }
+        let cjkCount = text.unicodeScalars.filter(isCJK).count
+        return cjkCount >= 4
+    }
+
     /// Whether the last word of `transcript`, which may be cut off or about to be followed by
     /// more of a name, could be part of `name`: "open Google" ends inside "Google Translate",
-    /// and "open the calc" inside "Calculator".
+    /// "open the calc" inside "Calculator", and "打开谷歌" inside "谷歌翻译".
     static func endsInside(_ transcript: String, name: String) -> Bool {
         guard let last = words(transcript).last else { return false }
-        return words(name).contains { $0.hasPrefix(last) || last.hasPrefix($0) }
+        let nameWords = words(name)
+        if nameWords.contains(where: { $0.hasPrefix(last) || last.hasPrefix($0) }) { return true }
+        // In unspaced CJK text, a partial transcript ending with a prefix of the target name
+        // (e.g. "打开谷歌" for "谷歌翻译") may still be waiting for the rest of the name.
+        if last.unicodeScalars.contains(where: isCJK) {
+            let trimmedName = nameWords.joined()
+            guard !trimmedName.isEmpty else { return false }
+            for count in 1...min(last.count, trimmedName.count) {
+                if trimmedName.hasPrefix(String(last.suffix(count))) { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whether `text` is meaningless short filler/backchannel noise (e.g. "嗯", "好的", "uh",
+    /// "hmm") that should be ignored ONLY while a background task is actively running in parallel
+    /// non-interrupting mode.
+    static func isActiveTaskFiller(_ text: String) -> Bool {
+        let tokens = words(text)
+        guard !tokens.isEmpty else { return true }
+        let collapsed = tokens.map(collapseRepeatedCharacters)
+        if collapsed.count == 2, collapsed[0] == "uh", collapsed[1] == "huh" { return true }
+        return collapsed.allSatisfy { token in
+            if activeTaskFillers.contains(token) { return true }
+            if token.count == 1, let scalar = token.unicodeScalars.first, scalar.isASCII,
+               CharacterSet.letters.contains(scalar) {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Whether a mid-task partial transcript begins with an urgent correction or halt cue
+    /// (e.g. "不对", "别点", "等等", "换", "stop", "wait", "no") so smart-steering mode can freeze
+    /// stale in-flight actions immediately before the user even finishes the sentence.
+    static func isUrgentCorrectionCue(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isActiveTaskFiller(trimmed) else { return false }
+        let lowered = trimmed.lowercased()
+        if urgentChinesePrefixes.contains(where: { lowered.hasPrefix($0) }) {
+            return true
+        }
+        if let first = words(lowered).first, urgentEnglishFirstWords.contains(first) {
+            return true
+        }
+        return false
+    }
+
+    private static let urgentChinesePrefixes: [String] = [
+        "停止", "停下", "停", "别", "不要", "不对", "不是", "错了", "搞错了",
+        "等等", "等一下", "先别", "先等", "慢着", "换", "取消", "算了",
+    ]
+
+    private static let urgentEnglishFirstWords: Set<String> = [
+        "stop", "wait", "no", "nope", "wrong", "cancel", "dont", "hold", "actually", "instead", "change",
+    ]
+
+    private static let activeTaskFillers: Set<String> = [
+        // Chinese short fillers & backchannels
+        "嗯", "啊", "哦", "噢", "呃", "额", "诶", "哎", "唉", "嘿", "喂",
+        "哈", "呵", "嗯哼", "好", "好的", "好吧", "好呀", "好哦", "行", "行吧",
+        // English short fillers & backchannels (after collapsing repeated letters)
+        "uh", "um", "m", "hm", "mhm", "er", "erm", "ah", "oh", "ok", "okay", "ha", "haha", "hahaha",
+    ]
+
+    private static func collapseRepeatedCharacters(_ word: String) -> String {
+        var result = ""
+        result.reserveCapacity(word.count)
+        for char in word where char != result.last {
+            result.append(char)
+        }
+        return result
+    }
+
+    private static func isCJK(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F:
+            true
+        default:
+            false
+        }
     }
 }

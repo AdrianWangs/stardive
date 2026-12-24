@@ -4,9 +4,31 @@ import StardiveProtocol
 public enum ModelCoordinates: Sendable, Equatable {
     /// Screen points, origin top left, the space `Action.tapPoint` uses.
     case points
-    /// 0 to 1000 across the screen's width and down its height. Gemini models write tap points
-    /// this way whatever the prompt says, so they are shown positions this way too.
+    /// 0 to 1000 across the screen's width and down its height. Vision models trained on
+    /// normalized 0-1000 grounding coordinates (Gemini, Qwen3-VL/3.5, GLM-V, Seed/UI-TARS) write
+    /// tap points this way whatever the prompt says, so they are shown positions this way too.
     case normalized1000
+
+    /// The coordinate space natively used by `modelID` (an OpenRouter or provider model id).
+    public static func preferred(forModelID modelID: String) -> ModelCoordinates {
+        let lower = modelID.lowercased()
+        let normalizedPrefixes = [
+            "google/gemini-",
+            "gemini-",
+            "qwen/qwen3-vl",
+            "qwen/qwen3.5",
+            "qwen/qwen3.8",
+            "qwen/qwen4",
+            "z-ai/glm-",
+            "thudm/glm-",
+            "bytedance-seed/",
+            "bytedance/ui-tars",
+        ]
+        if normalizedPrefixes.contains(where: { lower.hasPrefix($0) }) {
+            return .normalized1000
+        }
+        return .points
+    }
 
     /// A point in screen points, expressed in this space for a screen of `width` by `height`.
     func fromScreen(x: Double, y: Double, width: Double, height: Double) -> (x: Double, y: Double) {

@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `tap_points` method.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` support and orientation-aware event synthesis.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import XCTest
@@ -16,13 +16,21 @@ class FastActionHandler {
         self.app = app
     }
 
+    private func makeEventRecord(name: String, orientation: UIInterfaceOrientation? = nil) -> XCSynthesizedEventRecord {
+        if let orientation, orientation != .unknown,
+           XCSynthesizedEventRecord.instancesRespond(to: #selector(XCSynthesizedEventRecord.init(name:interfaceOrientation:))) {
+            return XCSynthesizedEventRecord(name: name, interfaceOrientation: orientation)
+        }
+        return XCSynthesizedEventRecord(name: name)
+    }
+
     /// Taps one after another in a single synthesized record: one round trip
     /// to testmanagerd instead of one per tap, which is most of a tap's cost.
     /// For keys on the on-screen keyboard, so `lastTap` is left alone: it has
     /// to keep pointing at the field.
-    func tapSequence(_ points: [CGPoint], gap: TimeInterval = 0.1) -> Bool {
+    func tapSequence(_ points: [CGPoint], gap: TimeInterval = 0.1, orientation: UIInterfaceOrientation? = nil) -> Bool {
         guard !points.isEmpty else { return true }
-        let record = XCSynthesizedEventRecord(name: "Key Taps")
+        let record = makeEventRecord(name: "Key Taps", orientation: orientation)
         for (i, p) in points.enumerated() {
             let t = Double(i) * gap
             let path = XCPointerEventPath(forTouchAt: p, offset: t)
@@ -40,10 +48,10 @@ class FastActionHandler {
         lastTap = (point, Date())
     }
 
-    func fastTap(x: Double, y: Double) -> ([String: JSONValue]?, JSONRPCError?) {
+    func fastTap(x: Double, y: Double, orientation: UIInterfaceOrientation? = nil) -> ([String: JSONValue]?, JSONRPCError?) {
         lastTouchPoint = CGPoint(x: x, y: y)
         lastTap = (CGPoint(x: x, y: y), Date())
-        let eventRecord = XCSynthesizedEventRecord(name: "Fast Tap")
+        let eventRecord = makeEventRecord(name: "Fast Tap", orientation: orientation)
         let point = CGPoint(x: x, y: y)
         let eventPath = XCPointerEventPath(forTouchAt: point, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)

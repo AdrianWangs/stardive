@@ -59,7 +59,7 @@ final class AudioInputMonitor {
         if recommendation == .shouldResume {
             recover()
         } else {
-            failed("Microphone interrupted. Tap Talk to start again.")
+            failed("麦克风被系统中断，请点击“开始说话”重新启动。")
         }
     }
 
@@ -81,7 +81,7 @@ final class AudioInputMonitor {
             retried = false
         } else if now - lastBuffer >= .seconds(2) {
             if retried {
-                failed("No microphone audio. Check your input device and tap Talk again.")
+                failed("未检测到麦克风音频，请检查输入设备后重新点击“开始说话”。")
             } else {
                 retried = true
                 recover()
@@ -111,7 +111,7 @@ final class AudioInputMonitor {
                 restart = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                failed("Could not restart the microphone. \(error.localizedDescription)")
+                failed("无法重启麦克风：\(error.localizedDescription)")
             }
         }
     }

@@ -30,45 +30,126 @@ extension ScreenSettling {
 public struct ElementListSettling: ScreenSettling {
     public var timeout: TimeInterval
     public var pollInterval: TimeInterval
+    /// When `true`, `settledLook` polls with `includeImage: false` while the screen is still
+    /// animating and captures a single JPEG screenshot only once the layout stabilizes (or on
+    /// timeout), avoiding repeated wasted screenshot captures during transitions.
+    public var lightweightPolling: Bool
+    /// When `true`, ASCII digits in `StaticText` labels are normalized during stability checks so
+    /// ticking countdown timers or ad badges (e.g. "00:14:52" -> "00:14:51") do not spin settling
+    /// all the way to `timeout`.
+    public var ignoreTransientDigits: Bool
 
-    public init(timeout: TimeInterval = 1.5, pollInterval: TimeInterval = 0.15) {
+    public init(
+        timeout: TimeInterval = 1.5,
+        pollInterval: TimeInterval = 0.15,
+        lightweightPolling: Bool = false,
+        ignoreTransientDigits: Bool = false
+    ) {
         self.timeout = timeout
         self.pollInterval = pollInterval
+        self.lightweightPolling = lightweightPolling
+        self.ignoreTransientDigits = ignoreTransientDigits
+    }
+
+    private struct SnapshotKey: Equatable {
+        let elements: [ScreenElement]
+        let appBundleID: String
+        let keyboardVisible: Bool
+
+        init(_ observation: Observation, ignoreTransientDigits: Bool) {
+            if ignoreTransientDigits {
+                self.elements = observation.elements.map { element in
+                    guard element.kind == "StaticText",
+                          element.label.unicodeScalars.contains(where: { $0.value >= 48 && $0.value <= 57 }) else {
+                        return element
+                    }
+                    var copy = element
+                    copy.label = Self.maskDigits(in: element.label)
+                    return copy
+                }
+            } else {
+                self.elements = observation.elements
+            }
+            self.appBundleID = observation.appBundleID
+            self.keyboardVisible = observation.keyboardVisible
+        }
+
+        private static func maskDigits(in text: String) -> String {
+            String(text.unicodeScalars.map { ($0.value >= 48 && $0.value <= 57) ? "#" : Character($0) })
+        }
     }
 
     public func waitUntilSettled(phone: any PhoneControl, clock: any AgentClock) async throws {
         let deadline = clock.now().addingTimeInterval(timeout)
-        var previous: [ScreenElement]?
+        var previous: SnapshotKey?
         while clock.now().addingTimeInterval(pollInterval) <= deadline {
             try await clock.sleep(seconds: pollInterval)
-            let elements = try await phone.observe(includeImage: false).elements
-            if elements == previous { return }
-            previous = elements
+            let current = SnapshotKey(try await phone.observe(includeImage: false), ignoreTransientDigits: ignoreTransientDigits)
+            if current == previous { return }
+            previous = current
         }
     }
 
-    /// Looks after one `pollInterval` and keeps that look if the element list read straight
+    /// Looks after one `pollInterval` and keeps that look if the screen state read straight
     /// after it is the same: most taps change the screen within that time or not at all, and
     /// then the look that confirms the screen is still is the look the model gets. Otherwise
-    /// the screen was moving: it keeps looking, with the image, every `pollInterval` until a
-    /// look matches the read before it, and returns that look, or the last one when the next
-    /// wait would end after `timeout`. So the look that finds the screen still is always the
-    /// one returned, and no further look follows it.
+    /// the screen was moving: with `lightweightPolling`, polls element trees without capturing
+    /// wasted JPEGs until settled (or timeout), then captures one final screenshot.
     public func settledLook(phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
         let deadline = clock.now().addingTimeInterval(timeout)
         try await clock.sleep(seconds: pollInterval)
+        if lightweightPolling {
+            var previous = SnapshotKey(try await phone.observe(includeImage: false), ignoreTransientDigits: ignoreTransientDigits)
+            while clock.now().addingTimeInterval(pollInterval) <= deadline {
+                try await clock.sleep(seconds: pollInterval)
+                let current = SnapshotKey(try await phone.observe(includeImage: false), ignoreTransientDigits: ignoreTransientDigits)
+                if current == previous {
+                    return try await phone.observe(includeImage: true)
+                }
+                previous = current
+            }
+            return try await phone.observe(includeImage: true)
+        }
         var look = try await phone.observe(includeImage: true)
-        var latest = try await phone.observe(includeImage: false).elements
-        if latest == look.elements { return look }
+        var latest = SnapshotKey(try await phone.observe(includeImage: false), ignoreTransientDigits: ignoreTransientDigits)
+        if latest == SnapshotKey(look, ignoreTransientDigits: ignoreTransientDigits) { return look }
         var looked = false
         while clock.now().addingTimeInterval(pollInterval) <= deadline {
             try await clock.sleep(seconds: pollInterval)
             look = try await phone.observe(includeImage: true)
             looked = true
-            if look.elements == latest { return look }
-            latest = look.elements
+            let current = SnapshotKey(look, ignoreTransientDigits: ignoreTransientDigits)
+            if current == latest { return look }
+            latest = current
         }
         // Out of time. Without a pass through the loop, the look is older than the last read.
         return looked ? look : try await phone.observe(includeImage: true)
+    }
+}
+
+/// Fast single-pass settling: sleeps one short animation buffer (`delay`), then performs ONE
+/// `observe(includeImage: true)` instead of polling the accessibility tree 3+ times per step.
+/// If the page is still mid-transition and returned zero elements, retries once after `retryDelay`.
+public struct SinglePassSettling: ScreenSettling {
+    public var delay: TimeInterval
+    public var retryDelay: TimeInterval
+
+    public init(delay: TimeInterval = 0.22, retryDelay: TimeInterval = 0.30) {
+        self.delay = delay
+        self.retryDelay = retryDelay
+    }
+
+    public func waitUntilSettled(phone: any PhoneControl, clock: any AgentClock) async throws {
+        if delay > 0 { try await clock.sleep(seconds: delay) }
+    }
+
+    public func settledLook(phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
+        if delay > 0 { try await clock.sleep(seconds: delay) }
+        let first = try await phone.observe(includeImage: true)
+        if !first.elements.isEmpty || retryDelay <= 0 {
+            return first
+        }
+        try await clock.sleep(seconds: retryDelay)
+        return try await phone.observe(includeImage: true)
     }
 }

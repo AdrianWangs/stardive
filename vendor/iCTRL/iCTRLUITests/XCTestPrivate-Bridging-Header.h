@@ -1,3 +1,4 @@
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: exposes interfaceOrientation initializer on XCSynthesizedEventRecord.
 #ifndef XCTestPrivate_Bridging_Header_h
 #define XCTestPrivate_Bridging_Header_h
 
@@ -22,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface XCSynthesizedEventRecord : NSObject
 - (instancetype)initWithName:(NSString *)name;
+- (instancetype)initWithName:(NSString *)name interfaceOrientation:(UIInterfaceOrientation)interfaceOrientation;
 - (void)addPointerEventPath:(XCPointerEventPath *)eventPath;
 - (BOOL)synthesizeWithError:(NSError * _Nullable * _Nullable)error;
 @end

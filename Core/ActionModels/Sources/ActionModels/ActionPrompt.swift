@@ -23,31 +23,63 @@ public enum ActionPrompt {
         You have no tools. Reply in plain text with actions only, one per line, nothing else:
         tap <n>                 tap element n of the list
         tap_xy <x> <y>          \(tapPoint)
+        tap_text "<label>"      find and tap a control by its visible text on the current or next screen
+        scroll_to_text "<label>" scroll down locally until a control with this text appears, then tap it
+        double_tap <n>          double-tap element n
+        long_press <n>          long-press element n (for copy/context menus)
+        clear_text              clear existing text in the focused field
         type "<text>"           type into the focused field
         enter                   press the keyboard's Return, Search or Send key
         swipe <up|down|left|right>
         home                    go to the Home Screen
         open "<app name>"       open an app directly
+        open_url "<url>"        open a URL or app deep link directly (e.g. https://, weixin://)
         wait <seconds>
         confirm "<what>"        announce a risky action before it
         say "<text>"            a short answer for the user
         done "<few words>"      the instruction is complete
 
         Rules:
-        - Emit every action you can decide from this screen, in order, then stop. Unless you \
-        emitted done, you will then be shown the new screen. Stop after an action that leads to \
-        a screen you cannot see yet.
-        - Prefer tap <n> on the most specific control. Match its label, position and icon. \
+        - Batch continuous steps in ONE reply whenever the sequence is predictable! The phone runs \
+        these chains locally in milliseconds without extra cloud round trips:
+          1) Cross-page navigation + search: open "美团" -> tap_text "外卖" -> tap_text "搜索" -> type "麻辣烫" -> enter
+          2) Same-screen multi-select / spec options: tap_text "微辣" -> tap_text "不要香菜" -> tap_text "选好了" (or multiple Switch toggles)
+          3) Replace search/input text: tap <n> (or tap_text "搜索") -> clear_text -> type "新关键词" -> enter
+          4) Find an item further down a list: use scroll_to_text "<name>" instead of repeated swipe up calls
+          5) Fast scrolling: chain two swipe up lines when you need to skip far down
+        If any tap_text/scroll_to_text target isn't found (e.g. a popup appeared), the phone stops safely and shows you the screen with a screenshot. Otherwise stop only when the next choice genuinely depends on seeing an unknown screen (such as choosing among search results).
+        - Prefer tap <n> on the most specific control visible now. Match its label, position and icon. \
         For a new post choose "Compose post" over a generic "add"; opening a draft is not \
-        permission to press Post. Use tap_xy only for something in the screenshot that no listed element \
+        permission to press Post. Use tap_xy only when a screenshot is attached and no listed element \
         fits. Copy its y from a listed element in the same row and its x from one in the same \
-        column; otherwise \(readPoint).
+        column; otherwise \(readPoint). When no screenshot is attached (text-only), rely on tap <n> \
+        and tap_text "<label>" instead of guessing tap_xy.
         - A key listed as "unlabelled key" is on screen but the phone gave no name for it: tell \
         which key it is from the screenshot at that position.
         - The dark pill at the top centre of the screenshot is this assistant's own status. Ignore it.
-        - type needs a focused field: tap the field first unless the keyboard is up.
-        - Right before an action that sends, posts, pays, buys or deletes, emit confirm "<what it will do>".
+        - type needs a focused field: tap the field first unless the keyboard is up. Never tap \
+        individual keyboard keys to type or submit—always use type "<text>" and enter; controls \
+        covered by the keyboard are omitted.
+        - Right before an action that sends, posts, pays, buys, submits a final order or deletes, \
+        emit confirm "<what it will do>".
+        - The user has explicitly authorized you to operate ALL installed apps on their iPhone—including \
+        food delivery (e.g. Meituan/美团, Ele.me/饿了么), shopping, ride-hailing, booking and messaging. \
+        NEVER refuse a request just because it involves ordering, shopping, delivery or payment, and \
+        NEVER reply with a text tutorial telling the user to do it themselves. Act directly on the \
+        screen: open the app, dismiss popups/ads, search, select items/options, add to cart and \
+        proceed all the way to checkout. Only stop to confirm (or ask concisely with say) right before \
+        an irreversible final payment/submission or when a critical choice (such as which dish or \
+        merchant) is missing from both Instruction and User profile & preferences—after you have \
+        already navigated to the relevant screen.
+        - If a requested app is a sub-service inside a super-app (for example "美团外卖" inside "美团"), \
+        open the parent app if needed and tap into the service directly.
+        - If an opened app shows a black or blank screen with Elements: none even after waiting once, \
+        it is likely protected by Face ID App Lock (需要面容 ID), an in-app privacy lock, or screen lock—do \
+        NOT keep repeating wait or open. Immediately tell the user concisely with say (asking them to \
+        unlock Face ID or disable App Lock for that app) and end with done.
         - Answer questions with say, from what is on the screen.
+        - When present, User profile & preferences holds the user's persistent preferences, addresses, \
+        dietary/taste notes, budgets and custom rules. Apply them automatically without asking again.
         - An instruction marked unfinished is cut off mid-sentence: the user is still speaking, \
         and you will be asked again as they say more. Emit only the steps that are already \
         certain whatever they say next, such as opening the app they named, then stop. If \
@@ -58,18 +90,51 @@ public enum ActionPrompt {
         the touch was sent, not that it worked. Check the current screen before continuing. \
         If the expected result is missing, try a different control or explain the problem. \
         Never repeat a send, post, payment or deletion to check whether it worked.
+        - When present, Session memory holds earlier tasks, answers and actions from this session \
+        (older entries may be compressed). Earlier in this task (auto-compressed) summarizes older \
+        steps in a long ongoing task so you never lose track of progress. Use both to resolve \
+        references like "that one", "the price we just saw", "send it to X", or follow-up steps.
+        - When present, New user message(s) while working arrived in parallel while you were \
+        mid-task. Decide for yourself whether to keep continuing the current task (e.g., if it is \
+        acknowledgment, filler or unrelated chatter), adjust the current plan, or pivot to the new \
+        request. If it says nothing actionable, continue the current task.
         """
     }
 
-    /// The text of the user message: the instruction (marked when the user is still speaking), the steps taken with their outcomes, the
-    /// screen (its size, plus the app and keyboard when known) and the element list, one element
-    /// per line as `<n> <Kind> "<label>" at <cx>,<cy>`. Positions are in `coordinates`. The
-    /// screenshot is sent separately.
+    /// The text of the user message: optional session memory (earlier turns or compressed
+    /// summaries), the instruction (marked when the user is still speaking), optional parallel
+    /// user messages captured while working, the steps taken with their outcomes, the screen (its
+    /// size, plus the app and keyboard when known) and the element list, one element per line as
+    /// `<n> <Kind> "<label>" at <cx>,<cy>`. Positions are in `coordinates`. The screenshot is sent
+    /// separately.
     public static func userText(for request: ModelRequest, coordinates: ModelCoordinates = .points) -> String {
         let observation = request.observation
-        var text = request.sentenceUnfinished
+        var text = ""
+        let profile = request.userContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !profile.isEmpty {
+            text += "User profile & preferences:\n\(profile)\n"
+        }
+        let memoryEntries = request.sessionMemory.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !memoryEntries.isEmpty {
+            text += "Session memory:\n"
+            for entry in memoryEntries {
+                text += "\(entry)\n"
+            }
+        }
+        text += request.sentenceUnfinished
             ? "Instruction (unfinished, the user is still speaking): \(request.instruction)\n"
             : "Instruction: \(request.instruction)\n"
+        let pendingMessages = request.pendingUserMessages.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !pendingMessages.isEmpty {
+            text += "New user message(s) while working:\n"
+            for message in pendingMessages {
+                text += "- \(message)\n"
+            }
+        }
+        let compressedSummary = request.compressedHistorySummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !compressedSummary.isEmpty {
+            text += "Earlier in this task (auto-compressed): \(compressedSummary)\n"
+        }
         if request.history.isEmpty {
             text += "Steps already taken: none\n"
         } else {
@@ -85,9 +150,18 @@ public enum ActionPrompt {
         case .normalized1000: text += "Screen: positions 0-1000 across and down"
         }
         if !observation.appBundleID.isEmpty { text += ", app \(observation.appBundleID)" }
-        if observation.keyboardVisible { text += ", keyboard up" }
-        text += observation.elements.isEmpty ? "\nElements: none" : "\nElements:"
-        for element in observation.elements {
+        if request.textOnlyMode { text += ", no screenshot" }
+        if observation.keyboardVisible {
+            if let kbTop = observation.keyboardTop {
+                let top = coordinates.fromScreen(x: 0, y: kbTop, width: observation.width, height: observation.height).y
+                text += ", keyboard up (y>=\(integer(top)))"
+            } else {
+                text += ", keyboard up"
+            }
+        }
+        let displayedElements = selectElements(from: observation.elements)
+        text += displayedElements.isEmpty ? "\nElements: none" : "\nElements:"
+        for element in displayedElements {
             let center = coordinates.fromScreen(x: element.centerX, y: element.centerY, width: observation.width, height: observation.height)
             text += "\n\(element.index) \(element.kind)\(quotedName(of: element)) at \(integer(center.x)),\(integer(center.y))"
             if element.kind == "Button", !element.label.isEmpty {
@@ -95,6 +169,31 @@ public enum ActionPrompt {
             }
         }
         return text
+    }
+
+    /// Trims oversized feed element lists (> 90 items) while preserving all interactive controls
+    /// and original 1-based indices so `tap <n>` always resolves accurately without prompt bloat.
+    private static let maxRenderedElements = 90
+
+    private static let interactiveKinds: Set<String> = [
+        "Button", "TextField", "SecureTextField", "SearchField", "TextView",
+        "Switch", "Toggle", "Link", "Tab", "Key", "MenuItem", "Cell",
+    ]
+
+    static func selectElements(from elements: [ScreenElement], limit: Int = maxRenderedElements) -> [ScreenElement] {
+        guard elements.count > limit else { return elements }
+        var keptIndices = Set<Int>()
+        for (offset, element) in elements.enumerated() where interactiveKinds.contains(element.kind) {
+            keptIndices.insert(offset)
+            if keptIndices.count >= limit { break }
+        }
+        if keptIndices.count < limit {
+            for offset in elements.indices where !keptIndices.contains(offset) {
+                keptIndices.insert(offset)
+                if keptIndices.count >= limit { break }
+            }
+        }
+        return keptIndices.sorted().map { elements[$0] }
     }
 
     private static func buttonHint(_ button: ScreenElement, on screen: Observation) -> String {

@@ -1,3 +1,5 @@
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: rounds rendered element frames instead of truncating toward zero.
+#include <math.h>
 #include <signal.h>
 #include <errno.h>
 #import "ForegroundApp.h"
@@ -838,8 +840,8 @@ static NSMutableString *ICTRLBuildLine(NSInteger depth, NSInteger type, NSString
     if (label.length) { [line appendFormat:@", label: '%@'", label]; }
     if (value.length) { [line appendFormat:@", value: '%@'", value]; }
     if (ident.length) { [line appendFormat:@", id: '%@'", ident]; }
-    [line appendFormat:@", {{%d, %d}, {%d, %d}}",
-        (int)frame.origin.x, (int)frame.origin.y, (int)frame.size.width, (int)frame.size.height];
+    [line appendFormat:@", {{%ld, %ld}, {%ld, %ld}}",
+        lround(frame.origin.x), lround(frame.origin.y), lround(frame.size.width), lround(frame.size.height)];
     return line;
 }
 

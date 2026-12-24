@@ -1,23 +1,128 @@
 import ActivityKit
 import Foundation
 
-/// Owns the session's Live Activity and keeps updates to a rate the system accepts.
+/// Pure decision for whether a Live Activity update should actively pop open the Dynamic Island.
+struct IslandAlertDecision: Equatable {
+    enum Kind: Equatable {
+        case countdown
+        case reply
+    }
+
+    let kind: Kind
+    let title: String
+    let body: String
+
+    var configuration: AlertConfiguration {
+        AlertConfiguration(
+            title: LocalizedStringResource(stringLiteral: title),
+            body: LocalizedStringResource(stringLiteral: body),
+            sound: .default
+        )
+    }
+}
+
+/// Owns the session's Live Activity and keeps updates serialized and within system rate limits.
 @MainActor
 final class IslandController {
     typealias State = StardiveActivityAttributes.ContentState
+
+    struct PendingReply: Equatable {
+        let sequence: Int
+        let text: String
+    }
+
+    /// Minimum time an AI `say` reply stays undisturbed on the Dynamic Island before routine
+    /// updates (like returning to "聆听中" or next action labels) replace it.
+    static let minimumReplyHoldDuration: TimeInterval = 5.0
+
+    /// Shortest gap between two routine ActivityKit updates (avoids ActivityKit rate-throttling
+    /// during rapid local continuous batches like `open -> tap_text -> tap_text -> type -> enter`).
+    static let minimumRoutineInterval: TimeInterval = 0.40
 
     private var activity: Activity<StardiveActivityAttributes>?
     private var shown: State?
     private var wanted: State?
     private var flush: Task<Void, Never>?
+    private var isSending = false
     private var lastUpdate = Date.distantPast
+    private var replyHoldUntil = Date.distantPast
+    private var lastAlertedReplySequence = 0
+    private var pendingReply: PendingReply?
+    var alertsOnReply = true
     private(set) var updatesSent = 0
     private(set) var lastError = ""
 
-    /// Shortest gap between two updates.
-    private let minimumInterval: TimeInterval = 0.25
+    var isShowing: Bool {
+        guard let activity else { return false }
+        return activity.activityState == .active
+    }
 
-    var isShowing: Bool { activity != nil }
+    static func resolveAlert(
+        wanted: State,
+        shown: State?,
+        pendingReply: PendingReply?,
+        lastAlertedReplySequence: Int,
+        alertsOnReply: Bool
+    ) -> (decision: IslandAlertDecision?, consumedReplySequence: Int?) {
+        let countdownBegan = wanted.countdown != nil && shown?.countdown == nil
+        let latestReplySequence = max(
+            pendingReply?.sequence ?? 0,
+            wanted.isReply ? wanted.replySequence : 0
+        )
+        let hasUnalertedReply = latestReplySequence > lastAlertedReplySequence
+
+        if countdownBegan {
+            let decision = IslandAlertDecision(
+                kind: .countdown,
+                title: "Siri Auto",
+                body: wanted.heard
+            )
+            return (decision, hasUnalertedReply ? latestReplySequence : nil)
+        }
+
+        if hasUnalertedReply {
+            let text = pendingReply?.text ?? (wanted.isReply ? wanted.heard : "")
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard alertsOnReply, !trimmed.isEmpty else {
+                return (nil, latestReplySequence)
+            }
+            let decision = IslandAlertDecision(
+                kind: .reply,
+                title: "AI 回复",
+                body: trimmed
+            )
+            return (decision, latestReplySequence)
+        }
+
+        return (nil, nil)
+    }
+
+    /// Computes how long to wait before sending `wanted`, respecting both ActivityKit's routine
+    /// rate throttle and the 5-second AI reply hold window (unless preempted by a new reply,
+    /// high-risk countdown, or error).
+    static func delayBeforeSending(
+        wanted: State,
+        shown: State?,
+        pendingReply: PendingReply?,
+        lastAlertedReplySequence: Int,
+        lastUpdate: Date,
+        replyHoldUntil: Date,
+        now: Date
+    ) -> TimeInterval {
+        let hasNewReply = (pendingReply?.sequence ?? 0) > lastAlertedReplySequence
+            || (wanted.isReply && wanted.replySequence > lastAlertedReplySequence)
+        let isUrgentCountdown = wanted.countdown != nil
+        let isError = wanted.phase == .error
+
+        if hasNewReply || isUrgentCountdown || isError {
+            // Still enforce a tiny 80ms floor so consecutive XPC updates never collide.
+            return max(0, 0.08 - now.timeIntervalSince(lastUpdate))
+        }
+
+        let routineWait = max(0, minimumRoutineInterval - now.timeIntervalSince(lastUpdate))
+        let holdWait = max(0, replyHoldUntil.timeIntervalSince(now))
+        return max(routineWait, holdWait)
+    }
 
     func start(_ state: State) async {
         // A crash or a force quit can leave an old activity behind.
@@ -25,7 +130,7 @@ final class IslandController {
             await old.end(nil, dismissalPolicy: .immediate)
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            lastError = "Live Activities are turned off for Stardive."
+            lastError = "灵动岛（实时活动）已关闭，请在系统设置中为 Siri Auto 开启实时活动。"
             return
         }
         do {
@@ -35,27 +140,37 @@ final class IslandController {
             )
             shown = state
             wanted = state
+            isSending = false
+            lastAlertedReplySequence = state.replySequence
+            pendingReply = nil
+            replyHoldUntil = .distantPast
             lastUpdate = .now
             lastError = ""
         } catch {
-            lastError = error.localizedDescription
+            lastError = "无法启动灵动岛：\(error.localizedDescription)"
         }
     }
 
     func set(_ state: State) {
-        guard activity != nil, state != wanted else { return }
-        wanted = state
-        guard flush == nil else { return }
-        let wait = max(0, minimumInterval - Date.now.timeIntervalSince(lastUpdate))
-        flush = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            await self?.send()
+        guard activity != nil else { return }
+        let isNewReply = state.isReply
+            && state.replySequence > lastAlertedReplySequence
+            && !state.heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isNewReply {
+            pendingReply = PendingReply(sequence: state.replySequence, text: state.heard)
         }
+        guard state != wanted || pendingReply != nil else { return }
+        wanted = state
+        scheduleFlush(preemptIfUrgent: isNewReply || state.countdown != nil || state.phase == .error)
     }
 
     func end(showing final: State? = nil) async {
         flush?.cancel()
         flush = nil
+        pendingReply = nil
+        lastAlertedReplySequence = 0
+        replyHoldUntil = .distantPast
+        isSending = false
         guard let activity else { return }
         self.activity = nil
         let content = final.map { ActivityContent(state: $0, staleDate: nil) }
@@ -64,18 +179,89 @@ final class IslandController {
         wanted = nil
     }
 
+    private func scheduleFlush(preemptIfUrgent: Bool) {
+        // Never start a second concurrent `activity.update`; once the active send finishes it
+        // automatically reschedules if `wanted` changed meanwhile.
+        guard !isSending, let wanted else { return }
+        if preemptIfUrgent {
+            flush?.cancel()
+            flush = nil
+        }
+        guard flush == nil else { return }
+        let wait = Self.delayBeforeSending(
+            wanted: wanted,
+            shown: shown,
+            pendingReply: pendingReply,
+            lastAlertedReplySequence: lastAlertedReplySequence,
+            lastUpdate: lastUpdate,
+            replyHoldUntil: replyHoldUntil,
+            now: .now
+        )
+        flush = Task { [weak self] in
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            guard !Task.isCancelled else { return }
+            await self?.send()
+        }
+    }
+
     private func send() async {
         flush = nil
-        guard let activity, let wanted, wanted != shown else { return }
-        let countdownBegan = wanted.countdown != nil && shown?.countdown == nil
-        let alert = countdownBegan ? AlertConfiguration(title: "Stardive", body: LocalizedStringResource(stringLiteral: wanted.heard), sound: .default) : nil
-        await activity.update(ActivityContent(state: wanted, staleDate: nil), alertConfiguration: alert)
-        shown = wanted
+        guard !isSending, let activity, let target = wanted, target != shown || pendingReply != nil else { return }
+
+        let resolution = Self.resolveAlert(
+            wanted: target,
+            shown: shown,
+            pendingReply: pendingReply,
+            lastAlertedReplySequence: lastAlertedReplySequence,
+            alertsOnReply: alertsOnReply
+        )
+
+        // If a brand-new AI reply was captured in `pendingReply` right before a routine follow-up
+        // (like `tap` or `listening`) overwrote `wanted`, render the reply cleanly as "AI 回复"
+        // during the 5-second hold instead of losing it to the follow-up status!
+        let stateToSend: State
+        if resolution.decision?.kind == .reply, let pending = pendingReply, !target.isReply || target.label != "AI 回复" {
+            stateToSend = State(
+                phase: .done,
+                label: "AI 回复",
+                heard: pending.text,
+                countdown: nil,
+                isReply: true,
+                replySequence: pending.sequence
+            )
+        } else {
+            stateToSend = target
+        }
+
+        if let consumed = resolution.consumedReplySequence {
+            lastAlertedReplySequence = max(lastAlertedReplySequence, consumed)
+            if let pending = pendingReply, pending.sequence <= lastAlertedReplySequence {
+                pendingReply = nil
+            }
+        }
+
+        isSending = true
+        await activity.update(
+            ActivityContent(state: stateToSend, staleDate: nil),
+            alertConfiguration: resolution.decision?.configuration
+        )
+        isSending = false
+        shown = stateToSend
         lastUpdate = .now
         updatesSent += 1
-        // A newer state may have arrived while the update was in flight.
-        if self.wanted != shown {
-            set(self.wanted!)
+
+        if resolution.decision?.kind == .reply || (stateToSend.isReply && stateToSend.label == "AI 回复" && resolution.consumedReplySequence != nil) {
+            replyHoldUntil = lastUpdate.addingTimeInterval(Self.minimumReplyHoldDuration)
+        } else if resolution.decision?.kind == .countdown || stateToSend.phase == .error {
+            replyHoldUntil = .distantPast
+        }
+
+        // If a newer state arrived while the update was in flight (or we rendered the held reply
+        // ahead of a routine follow-up), schedule the follow-up once the hold/rate window clears.
+        if self.wanted != shown || pendingReply != nil {
+            scheduleFlush(preemptIfUrgent: pendingReply != nil || self.wanted?.countdown != nil || self.wanted?.phase == .error)
         }
     }
 }

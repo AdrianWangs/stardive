@@ -83,7 +83,7 @@ struct SettingsView: View {
             if launchFailed {
                 Section {
                     Label {
-                        Text("Couldn't open the runner. Install iCTRLUITests-Runner with SideStore (or your own signing), then try again.")
+                        Text("无法启动 Runner。请先通过 SideStore（或使用你自己的证书签名）安装 iCTRLUITests-Runner 后再试。")
                             .font(.footnote)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -475,7 +475,7 @@ private struct CapabilityListView: View {
                     .font(.system(.body, design: .monospaced))
             }
         }
-        .navigationTitle("Capabilities")
+        .navigationTitle(L10n.t(.capabilitiesLabel))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

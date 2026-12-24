@@ -35,12 +35,14 @@ extension Action {
     /// One or two words for the Dynamic Island while this action runs.
     var statusLabel: String {
         switch self {
-        case .tap, .tapPoint: "Tapping"
+        case .tap, .tapPoint, .tapText, .doubleTap, .longPress: "Tapping"
+        case .clearText: "Clearing"
         case .type: "Typing"
         case .enter: "Entering"
-        case .swipe: "Scrolling"
+        case .swipe, .scrollToText: "Scrolling"
         case .home: "Going Home"
         case .open(let app): "Opening \(app)"
+        case .openURL: "Opening Link"
         case .wait: "Waiting"
         case .confirm: "Confirming"
         case .say: "Answering"

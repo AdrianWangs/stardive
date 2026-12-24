@@ -47,12 +47,12 @@ final class SessionLog: @unchecked Sendable {
             guard !screen.keyboardVisible, !screen.elements.contains(where: { $0.kind == "Key" }) else { return }
             x = px
             y = py
-            target = "Point"
+            target = "坐标点"
         default:
             return
         }
         let age = max(0, Date().timeIntervalSince(screen.capturedAt))
-        let line = String(format: "%@  ·  %.0f, %.0f  ·  %.1f s old", target, x, y, age)
+        let line = String(format: "%@  ·  %.0f, %.0f  ·  画面延迟 %.1f 秒", target, x, y, age)
         lock.withLock {
             taps.append(line)
             if taps.count > 20 { taps.removeFirst() }

@@ -28,11 +28,22 @@ public enum ActionLine {
         switch keyword.lowercased() {
         case "tap": return tap(argument)
         case "tap_xy", "tap-xy", "tapxy": return point(argument).map { .tapPoint(x: $0.x, y: $0.y) }
+        case "tap_text", "tap-text", "taptext": return textArgument(argument).flatMap { $0.isEmpty ? nil : .tapText(label: $0) }
+        case "scroll_to_text", "scroll-to-text", "scrolltotext":
+            return textArgument(argument).flatMap { $0.isEmpty ? nil : .scrollToText(label: $0) }
+        case "double_tap", "double-tap", "doubletap":
+            return elementIndex(argument).map { .doubleTap(element: $0) }
+        case "long_press", "long-press", "longpress":
+            return elementIndex(argument).map { .longPress(element: $0) }
+        case "clear_text", "clear-text", "cleartext", "clear":
+            return isNote(argument) ? .clearText : nil
         case "type": return quoted(argument).map { .type(text: $0) }
         case "enter": return isNote(argument) ? .enter : nil
         case "home": return isNote(argument) ? .home : nil
         case "swipe": return swipe(argument)
         case "open": return textArgument(argument).flatMap { $0.isEmpty ? nil : .open(app: $0) }
+        case "open_url", "open-url", "openurl":
+            return textArgument(argument).flatMap { $0.isEmpty ? nil : .openURL(url: $0) }
         case "wait": return wait(argument)
         case "confirm": return textArgument(argument).map { .confirm(what: $0) }
         case "say": return textArgument(argument).flatMap { $0.isEmpty ? nil : .say(text: $0) }
@@ -46,11 +57,17 @@ public enum ActionLine {
         switch action {
         case .tap(let element): "tap \(element)"
         case .tapPoint(let x, let y): "tap_xy \(number(x)) \(number(y))"
+        case .tapText(let label): "tap_text \(quote(label))"
+        case .scrollToText(let label): "scroll_to_text \(quote(label))"
+        case .doubleTap(let element): "double_tap \(element)"
+        case .longPress(let element): "long_press \(element)"
+        case .clearText: "clear_text"
         case .type(let text): "type \(quote(text))"
         case .enter: "enter"
         case .swipe(let direction): "swipe \(direction.rawValue)"
         case .home: "home"
         case .open(let app): "open \(quote(app))"
+        case .openURL(let url): "open_url \(quote(url))"
         case .wait(let seconds): "wait \(number(seconds))"
         case .confirm(let what): "confirm \(quote(what))"
         case .say(let text): "say \(quote(text))"
@@ -68,9 +85,13 @@ public enum ActionLine {
 
     private static func tap(_ argument: Substring) -> Action? {
         if let point = point(argument) { return .tapPoint(x: point.x, y: point.y) }
+        return elementIndex(argument).map { .tap(element: $0) }
+    }
+
+    private static func elementIndex(_ argument: Substring) -> Int? {
         guard let match = argument.wholeMatch(of: elementPattern), isNote(match.2),
               let element = Int(match.1), element >= 1 else { return nil }
-        return .tap(element: element)
+        return element
     }
 
     private static func point(_ argument: Substring) -> (x: Double, y: Double)? {

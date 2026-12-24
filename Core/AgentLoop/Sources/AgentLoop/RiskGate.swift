@@ -26,12 +26,13 @@ enum RiskGate {
     /// What is about to happen, when `action` needs a countdown; nil when it does not.
     static func risk(of action: Action, in observation: Observation) -> String? {
         switch action {
-        case .tap, .tapPoint:
+        case .tap, .tapPoint, .doubleTap, .longPress:
             guard let target = observation.target(of: action), !isNeverRisky(target),
                   let point = observation.point(of: action),
                   let risky = observation.elements(atX: point.x, y: point.y).first(where: { element in
                       !isNeverRisky(element)
-                          && names(of: element).contains { mentions($0, committing) || mentions($0, deleting) }
+                          && (names(of: element).contains { mentions($0, committing) || mentions($0, deleting) }
+                              || matchesChinese(element, keywords: chineseCommitting + chineseDeleting))
                   })
             else { return nil }
             return "Tap \(risky.label.isEmpty ? risky.identifier : risky.label)"
@@ -59,6 +60,28 @@ enum RiskGate {
         ["message"], ["imessage"], ["reply"], ["comment"], ["chat"], ["send"], ["post"], ["tweet"],
     ]
 
+    /// Maximum character length for a Chinese button label to be treated as a control name rather
+    /// than body content (such as a restaurant title or order history preview).
+    private static let maxChineseControlLength = 16
+
+    /// Chinese verbs for final irreversible commits (sending, posting, paying, placing an order).
+    /// Intentionally excludes intermediate checkout steps like "去结算", "选好了", "加入购物车".
+    private static let chineseCommitting: [String] = [
+        "提交订单", "确认订单", "立即支付", "确认支付", "去支付", "立即付款", "确认付款", "去付款",
+        "免密支付", "立即购买", "确认购买", "立即下单", "确认下单", "确认提交",
+        "发送", "发布", "发表", "确认发送", "转账", "确认转账",
+    ]
+
+    /// Chinese verbs for destructive actions.
+    private static let chineseDeleting: [String] = [
+        "删除", "确认删除", "清空", "移除", "注销",
+    ]
+
+    /// Chinese text-field hints that indicate Return/Enter sends a message or comment.
+    private static let chineseMessaging: [String] = [
+        "发消息", "发送消息", "评论", "回复", "发私信",
+    ]
+
     private static func isNeverRisky(_ element: ScreenElement) -> Bool {
         element.isKey || element.isTextInput || element.isToggle
     }
@@ -66,7 +89,19 @@ enum RiskGate {
     private static func commitsOnReturn(_ observation: Observation) -> Bool {
         observation.elements.contains { element in
             let vocabulary = element.isTextInput ? messaging : committing
-            return !element.isToggle && names(of: element).contains { mentions($0, vocabulary) }
+            let chinese = element.isTextInput ? chineseMessaging : chineseCommitting
+            return !element.isToggle
+                && (names(of: element).contains { mentions($0, vocabulary) }
+                    || matchesChinese(element, keywords: chinese))
+        }
+    }
+
+    private static func matchesChinese(_ element: ScreenElement, keywords: [String]) -> Bool {
+        let label = element.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let labelIsControlName = !label.isEmpty && (element.isTextInput || label.count <= maxChineseControlLength)
+        let candidates = [labelIsControlName ? label : "", element.identifier]
+        return candidates.contains { text in
+            !text.isEmpty && keywords.contains { text.contains($0) }
         }
     }
 

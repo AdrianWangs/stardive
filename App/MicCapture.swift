@@ -66,7 +66,7 @@ final class MicCapture {
 
     private enum MicError: LocalizedError {
         case noInput
-        var errorDescription: String? { "No usable microphone input is available." }
+        var errorDescription: String? { "当前没有可用的麦克风输入设备。" }
     }
 
     // One tap owns one converter; only its serial audio callback touches the filter history.

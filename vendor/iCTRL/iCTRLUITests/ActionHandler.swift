@@ -1,4 +1,4 @@
-// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` and `type.check_existing`.
+// Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points`, `observe`, `type.check_existing`, fast screenshot capture, orientation-aware screen geometry/taps, and low-latency typing.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import XCTest
@@ -313,26 +313,62 @@ class ActionHandler {
     private var pointSize: CGRect {
         if let cached = cachedPointSize { return cached }
         let frame = app.frame
-        // Refuse to cache a compatibility-mode reading. The runner has no launch
-        // storyboard, so a size sourced from UIScreen (or an app.frame read
-        // before SpringBoard is attached) comes back 320x480 on every device.
-        // Caching that once would silently mis-scale screenshots AND shift every
-        // tap coordinate for the rest of the session — the failure this guard
-        // exists to prevent. Better to re-read next call than to lock in a lie.
-        guard !Self.isCompatibilityModeSize(frame) else {
+        // Refuse to cache zero/invalid or compatibility-mode readings. The runner
+        // may report 0x0 or 320x480 before SpringBoard is attached.
+        guard frame.width > 0, frame.height > 0, !Self.isCompatibilityModeSize(frame) else {
             iCTRLUITests.logBuffer.append(
                 "⚠️ screen size read as \(Int(frame.width))x\(Int(frame.height)) "
-                + "(iOS compatibility-mode default) — not caching; retrying on next call")
+                + "(invalid or iOS compatibility-mode default) — not caching; retrying on next call")
             return frame
         }
         cachedPointSize = frame
         return frame
     }
 
-    /// The 320x480 (and 320x568) sizes iOS hands an app that has no launch
+    /// Ensures `pointSize` agrees with the live captured image's orientation (portrait vs
+    /// landscape). Refreshes `cachedPointSize` on orientation change so screenshots are never
+    /// stretched and tap bounds always match the visible screen.
+    private func resolvedPointSize(matchingImage image: UIImage) -> CGRect {
+        var frame = pointSize
+        let imgW = image.size.width, imgH = image.size.height
+        guard imgW > 0, imgH > 0 else { return frame }
+        let imageLandscape = imgW > imgH
+        let frameInvalid = frame.width <= 0 || frame.height <= 0 || Self.isCompatibilityModeSize(frame)
+        let orientationFlipped = !frameInvalid && ((frame.width > frame.height) != imageLandscape)
+        if frameInvalid || orientationFlipped {
+            cachedPointSize = nil
+            let refreshed = app.frame
+            if refreshed.width > 0, refreshed.height > 0, !Self.isCompatibilityModeSize(refreshed) {
+                frame = refreshed
+                cachedPointSize = refreshed
+            }
+            // SpringBoard can stay portrait while a foreground app is landscape; keep the
+            // screenshot and tap space aligned with the actual image orientation.
+            if frame.width > 0, frame.height > 0, (frame.width > frame.height) != imageLandscape {
+                frame = CGRect(x: 0, y: 0, width: frame.height, height: frame.width)
+                cachedPointSize = frame
+            } else if frame.width <= 0 || frame.height <= 0 {
+                frame = CGRect(x: 0, y: 0, width: imgW, height: imgH)
+            }
+        }
+        return frame
+    }
+
+    /// Live interface orientation for `XCSynthesizedEventRecord` when the screen is landscape;
+    /// returns nil in portrait so the default initializer is used.
+    private func activeInterfaceOrientation(for size: CGSize) -> UIInterfaceOrientation? {
+        guard size.width > size.height else { return nil }
+        switch XCUIDevice.shared.orientation {
+        case .landscapeRight: return .landscapeLeft
+        case .landscapeLeft: return .landscapeRight
+        default: return .landscapeRight
+        }
+    }
+
+    /// The 320x480 and 320x568 sizes (either orientation) iOS hands an app that has no launch
     /// storyboard. Never a real modern device's point size.
     private static func isCompatibilityModeSize(_ r: CGRect) -> Bool {
-        let known: [(CGFloat, CGFloat)] = [(320, 480), (320, 568)]
+        let known: [(CGFloat, CGFloat)] = [(320, 480), (320, 568), (480, 320), (568, 320)]
         return known.contains { $0 == r.width && $1 == r.height }
     }
 
@@ -422,8 +458,9 @@ class ActionHandler {
     }
 
     func dispatch(method: String, params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
-        // Stardive addition (vendor/VENDORED.md): bare taps, with none of the reads below.
+        // Stardive additions (vendor/VENDORED.md): bare taps and fast atomic observe, with none of the extra reads below.
         if method == "tap_points" { return tapPoints(params) }
+        if method == "observe" { return observe(params) }
         let cmd = ActionCommand(method: method, params: params)
         readFrame = nil
         if let t = cmd.elementType, let raws = Self.typeFilterRaws(t), raws.isEmpty {
@@ -1125,8 +1162,8 @@ class ActionHandler {
     private static let knownMethods: [String] = [
         "activate_app", "clear_text", "device_info", "double_tap", "drag", "snapshot_api",
         "find_and_tap", "find_element", "home", "installed_apps", "is_locked",
-        "launch_app", "list_apps", "lock", "long_press", "open", "open_url",
-        "page", "page_down", "page_source", "page_up", "reset", "resolve_app",
+        "launch_app", "list_apps", "lock", "long_press", "observe", "open", "open_url",
+        "page", "page_down", "page_up", "page_source", "reset", "resolve_app",
         "screenshot", "scroll", "scroll_to", "scroll_to_element", "search_app",
         "search_apps", "snapshot_bench", "swipe", "tap", "tap_element", "tap_points",
         "screen_text", "ocr", "terminate_app", "type", "ui_tree", "unlock", "view_tree", "wait",
@@ -1449,6 +1486,10 @@ class ActionHandler {
         // enough for XCTest to terminate the test (observed crash, twice).
         // XCUIScreen.screenshot() is always fast and captures whatever's on screen,
         // which is what you want by default anyway.
+        // JPEG by default. Determine format & quality first so full-screen capture can skip the
+        // slow PNG encode/decode round-trip of `XCUIScreen.main.screenshot().image`.
+        let wantPNG = (cmd.format ?? "jpeg").lowercased() == "png"
+        let quality = min(max(cmd.quality ?? 0.6, 0.1), 1.0)
         var fullImage: UIImage
         let scopedTo: String?
         if let bid = cmd.bundleId, !bid.isEmpty {
@@ -1467,27 +1508,22 @@ class ActionHandler {
                 fullImage = img
                 scopedTo = bid
             } else {
-                fullImage = XCUIScreen.main.screenshot().image
+                fullImage = iCTRLUITests.captureFastImage(jpegQuality: wantPNG ? nil : max(0.75, quality))
+                    ?? XCUIScreen.main.screenshot().image
                 scopedTo = nil
                 iCTRLUITests.logBuffer.append("📸 app-scoped screenshot for \(bid) slow/failed — fell back to full screen")
             }
         } else {
-            fullImage = XCUIScreen.main.screenshot().image
+            fullImage = iCTRLUITests.captureFastImage(jpegQuality: wantPNG ? nil : max(0.75, quality))
+                ?? XCUIScreen.main.screenshot().image
             scopedTo = nil
         }
+        let resolvedFrame = scopedTo == nil ? resolvedPointSize(matchingImage: fullImage) : frame
         if scopedTo == nil { readFrame = ScreenSettle.frame(from: fullImage) }
 
-        // Resize on the server to targetScale so the client gets a smaller PNG.
-        let targetPixelW = frame.width * targetScale
-        let targetPixelH = frame.height * targetScale
-        // JPEG by default. The client has to run the whole response body through
-        // the envelope's HMAC keystream, so response SIZE is what dominates a
-        // screenshot's end-to-end cost — a PNG of a UI screen is typically 5-10x
-        // larger than a visually equivalent JPEG, and that multiplier lands
-        // directly on the client's decrypt loop. PNG stays available for callers
-        // that need lossless output (pixel diffing, OCR on fine text).
-        let wantPNG = (cmd.format ?? "jpeg").lowercased() == "png"
-        let quality = min(max(cmd.quality ?? 0.6, 0.1), 1.0)
+        // Resize on the server to targetScale so the client gets a smaller image.
+        let targetPixelW = resolvedFrame.width * targetScale
+        let targetPixelH = resolvedFrame.height * targetScale
         let targetPixels = CGSize(width: targetPixelW, height: targetPixelH)
         let imageData = wantPNG
             ? Self.encodePNG(fullImage, targetPixels: targetPixels)
@@ -1503,18 +1539,18 @@ class ActionHandler {
             "pixel_width": .double(targetPixelW),
             "pixel_height": .double(targetPixelH),
             // The point-space to convert INTO before tapping:
-            "point_width": .double(frame.width),
-            "point_height": .double(frame.height),
+            "point_width": .double(resolvedFrame.width),
+            "point_height": .double(resolvedFrame.height),
             "scale": .double(targetScale),
             "requested_scale": .double(requested),
             "device_scale": .double(deviceScale),
             "device_name": .string(UIDevice.current.name),
             // Kept for backward compatibility:
-            "width": .double(frame.width),
-            "height": .double(frame.height),
+            "width": .double(resolvedFrame.width),
+            "height": .double(resolvedFrame.height),
             "hint": .string(
                 "This image is \(Int(targetPixelW))×\(Int(targetPixelH)) PIXELS at scale \(targetScale). " +
-                "tap/swipe coordinates are in POINTS (\(Int(frame.width))×\(Int(frame.height))). " +
+                "tap/swipe coordinates are in POINTS (\(Int(resolvedFrame.width))×\(Int(resolvedFrame.height))). " +
                 "Convert a pixel location (px,py) in THIS image to a tap point with: " +
                 "x = px / \(targetScale), y = py / \(targetScale)."
             ),
@@ -1766,7 +1802,7 @@ class ActionHandler {
             if let err = alertRaisedBeforeTouch(x: x, y: y) { return (nil, err) }
             if case .string(let l)? = hit?["label"] { lastTapTarget = (l, resolveForegroundBundleId() ?? "", nowMonotonic) }
             else { lastTapTarget = nil }
-            var r = fastHandler.fastTap(x: x, y: y)
+            var r = fastHandler.fastTap(x: x, y: y, orientation: activeInterfaceOrientation(for: pointSize.size))
             if var data = r.0 {
                 if var h = hit {
                     if case .string(let note)? = h.removeValue(forKey: "note") { data["hint"] = .string(note) }
@@ -1827,7 +1863,8 @@ class ActionHandler {
             points.append(CGPoint(x: x, y: y))
         }
         let gap = min(max(params?["gap"]?.doubleValue ?? 0.1, 0.05), 1)
-        guard fastHandler.tapSequence(points, gap: gap) else {
+        let orientation = activeInterfaceOrientation(for: pointSize.size)
+        guard fastHandler.tapSequence(points, gap: gap, orientation: orientation) else {
             return (nil, .serverError("tap_points failed: the touches could not be synthesized"))
         }
         // `type` taps the last tapped point again when a field drops focus on the first key.
@@ -1836,6 +1873,176 @@ class ActionHandler {
         if let last = points.last { fastHandler.noteTap(at: last) }
         lastTapTarget = nil
         return (["message": .string("Tapped \(points.count) point(s)"), "count": .int(points.count)], nil)
+    }
+
+    /// Stardive addition (vendor/VENDORED.md). Fast atomic screen observation: returns the
+    /// visible bounded accessibility tree, keyboard state, and (optionally) a JPEG screenshot in
+    /// one RPC, skipping `scroll_position`, automatic Vision OCR, and extra settle captures.
+    private func observe(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        let t0 = nowMonotonic
+        let includeImage = params?["include_image"]?.boolValue ?? true
+        let maxDepth = params?["max_depth"]?.intValue ?? Self.defaultMaxDepth
+        let pinnedChildren = params?["max_children"]?.intValue.map { max(1, min($0, 5000)) }
+        let inspectedBundleId = resolveForegroundBundleId()
+
+        var fullImage: UIImage?
+        var shotMs = 0.0
+        var frame = pointSize
+        let requestedScale = params?["scale"]?.doubleValue ?? 1.0
+        let targetScale = min(max(requestedScale, 0.05), 3.0)
+        let quality = min(max(params?["quality"]?.doubleValue ?? 0.5, 0.1), 1.0)
+        if includeImage {
+            let s0 = nowMonotonic
+            if let img = iCTRLUITests.captureFastImage(jpegQuality: max(0.75, quality)) {
+                fullImage = img
+                frame = resolvedPointSize(matchingImage: img)
+            }
+            shotMs = (nowMonotonic - s0) * 1000
+        }
+
+        let fetchStart = nowMonotonic
+        let viewport = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+        func fetchTree(maxChildren: Int) -> (body: String, nodes: Int, truncated: Bool, capHit: () -> Bool)? {
+            guard let bid = inspectedBundleId,
+                  let bounded = ForegroundApp.boundedSnapshot(
+                    forBundleID: bid, maxDepth: maxDepth, maxChildren: maxChildren)
+            else { return nil }
+            var n = 0
+            var t: ObjCBool = false
+            guard let text = ForegroundApp.renderBoundedSnapshot(
+                bounded, maxDepth: maxDepth, maxElements: 2000, visibleRect: viewport,
+                nodesWritten: &n, truncated: &t) else { return nil }
+            let capHit = { () -> Bool in
+                var m = 0
+                var t2: ObjCBool = false
+                return ForegroundApp.renderBoundedSnapshot(
+                    bounded, maxDepth: maxDepth, maxElements: 4000, visibleRect: .null,
+                    nodesWritten: &m, truncated: &t2)
+                    .map { Self.childCapHit($0, cap: maxChildren) } ?? false
+            }
+            return (text, n, t.boolValue, capHit)
+        }
+
+        var body = ""
+        if let bid = inspectedBundleId {
+            let initialChildren = pinnedChildren ?? Self.childrenLadder[0]
+            var chosen = fetchTree(maxChildren: initialChildren)
+            if pinnedChildren == nil, let first = chosen,
+               visibleLabelledCoverage(first.body) < Self.treeCoverageThreshold,
+               Self.contentTextCount(first.body, height: frame.height) < Self.minTreeTextItems,
+               first.capHit() {
+                if let fast = visibleListBody(bid, verifyFresh: false) {
+                    chosen = (fast.body, fast.body.components(separatedBy: "\n").count, false, { false })
+                } else if nowMonotonic - fetchStart < 1.5, let wider = fetchTree(maxChildren: 200) {
+                    chosen = wider
+                }
+            }
+            if let got = chosen, got.nodes > 1, got.nodes < 40 || got.body.contains("label:") {
+                body = got.body
+            } else if let snap = ForegroundApp.safeSnapshot(ofElement: XCUIApplication(bundleIdentifier: bid)) as? XCUIElementSnapshot {
+                var lines: [String] = []
+                var count = 0
+                var localCount = 0
+                var truncated = false
+                var seenFrames = Set<String>()
+                renderSnapshotInto(snap, depth: 0, maxDepth: maxDepth, maxElements: 2000,
+                                   filter: SnapshotFilter(type: nil, label: nil, text: nil),
+                                   cullToViewport: true, viewportRect: viewport,
+                                   lines: &lines, localCount: &localCount,
+                                   globalCount: &count, truncated: &truncated, seenFrames: &seenFrames)
+                body = lines.joined(separator: "\n")
+            }
+        } else if let snap = ForegroundApp.safeSnapshot(ofElement: app) as? XCUIElementSnapshot {
+            var lines: [String] = []
+            var count = 0
+            var localCount = 0
+            var truncated = false
+            var seenFrames = Set<String>()
+            renderSnapshotInto(snap, depth: 0, maxDepth: maxDepth, maxElements: 2000,
+                               filter: SnapshotFilter(type: nil, label: nil, text: nil),
+                               cullToViewport: true, viewportRect: viewport,
+                               lines: &lines, localCount: &localCount,
+                               globalCount: &count, truncated: &truncated, seenFrames: &seenFrames)
+            body = lines.joined(separator: "\n")
+        }
+        let fetchMs = (nowMonotonic - fetchStart) * 1000
+        if let bid = inspectedBundleId { treeCost[bid] = fetchMs / 1000 }
+
+        // Keep cachedPointSize aligned when orientation changes during image-less polls.
+        if !includeImage, let firstLine = body.split(separator: "\n", maxSplits: 1).first,
+           firstLine.hasPrefix("Application"), let rootFrame = Self.frameOf(firstLine),
+           rootFrame[2] > 0, rootFrame[3] > 0,
+           (rootFrame[2] > rootFrame[3]) != (frame.width > frame.height) {
+            frame = CGRect(x: 0, y: 0, width: rootFrame[2], height: rootFrame[3])
+            cachedPointSize = frame
+        }
+
+        // Detect keyboard directly from the rendered tree; only fall back to a shallow probe when
+        // taking a full visual look and the tree didn't expose one (skip on image-less settle polls).
+        let keyboard: JSONValue
+        if let kbTop = keyboardTop(in: body, screenHeight: frame.height) {
+            var top = kbTop
+            let w = frame.width, h = frame.height
+            for line in body.split(separator: "\n") {
+                guard let f = Self.frameOf(line), f[0] <= 1, f[2] >= w * 0.95, f[1] + f[3] >= h - 2,
+                      f[1] < top, f[1] >= top - 80 else { continue }
+                top = f[1]
+            }
+            if let bid = inspectedBundleId { lastKeyboardSeen = (bid, nowMonotonic) }
+            keyboard = .object([
+                "visible": .bool(true),
+                "covers_from_y": .double(top.rounded()),
+                "usable_height": .double(top.rounded()),
+            ])
+        } else if includeImage, let bid = inspectedBundleId, !isSlowTree(bid), !justLaunched(bid),
+                  let kbTop = shallowKeyboardTop(bid) {
+            lastKeyboardSeen = (bid, nowMonotonic)
+            keyboard = .object([
+                "visible": .bool(true),
+                "covers_from_y": .double(kbTop.rounded()),
+                "usable_height": .double(kbTop.rounded()),
+            ])
+        } else {
+            keyboard = .object(["visible": .bool(false)])
+        }
+
+        var result: [String: JSONValue] = [
+            "format": .string("text"),
+            "source": .string(body),
+            "bundle_id": .string(inspectedBundleId ?? "com.apple.springboard"),
+            "coordinate_space": .string("points"),
+            "point_width": .double(frame.width),
+            "point_height": .double(frame.height),
+            "keyboard": keyboard,
+        ]
+
+        var encodeMs = 0.0
+        if includeImage {
+            guard let img = fullImage else {
+                return (nil, .serverError("observe: could not capture screen image"))
+            }
+            let e0 = nowMonotonic
+            let targetPixelW = frame.width * targetScale
+            let targetPixelH = frame.height * targetScale
+            let imageData = Self.encodeJPEG(img, targetPixels: CGSize(width: targetPixelW, height: targetPixelH), quality: quality)
+            encodeMs = (nowMonotonic - e0) * 1000
+            result["data"] = .string(imageData.base64EncodedString())
+            result["image_format"] = .string("jpeg")
+            result["bytes"] = .double(Double(imageData.count))
+            result["pixel_width"] = .double(targetPixelW)
+            result["pixel_height"] = .double(targetPixelH)
+            result["scale"] = .double(targetScale)
+            result["device_scale"] = .double(scale)
+        }
+
+        let totalMs = (nowMonotonic - t0) * 1000
+        result["timing"] = .object([
+            "fetch_ms": .int(Int(fetchMs.rounded())),
+            "shot_ms": .int(Int(shotMs.rounded())),
+            "encode_ms": .int(Int(encodeMs.rounded())),
+            "total_ms": .int(Int(totalMs.rounded())),
+        ])
+        return (result, nil)
     }
 
     private func doubleTap(_ cmd: ActionCommand) -> ([String: JSONValue]?, JSONRPCError?) {
@@ -2278,13 +2485,20 @@ class ActionHandler {
             return r
         }
 
+        // Submit-only fast path (e.g. Stardive's `enter`): skip synthesizing an empty string and
+        // skip advisory keyboard probes, which wasted ~350-500ms and could dismiss custom inputs.
+        if text.isEmpty, !clearFirst, submit {
+            sendReturnKey()
+            return (["message": .string("Typed:  + Return")], nil)
+        }
+
         // Seen before typing, so a keyboard that is gone afterwards means the
         // field let go of focus when the key events came (see below).
         let keyboardBefore = !text.isEmpty && keyboardUp()
 
         let eventRecord = XCSynthesizedEventRecord(name: "Type")
         let eventPath = XCPointerEventPath(forTextInput: ())
-        eventPath.typeText(text, atOffset: 0.0, typingSpeed: 60, shouldRedact: false)
+        eventPath.typeText(text, atOffset: 0.0, typingSpeed: 100, shouldRedact: false)
         eventRecord.add(eventPath)
 
         do {
@@ -2312,7 +2526,8 @@ class ActionHandler {
             }
             // Before Return: submitting a search hides the keyboard, which
             // read as "no focused field" and warned on text that had landed.
-            let keyboardWarning = keyboardBefore ? nil : keyboardWarningAfterType()
+            // Callers opting out of check_existing (Stardive) don't read advisory warnings.
+            let keyboardWarning = (keyboardBefore || !cmd.checkExisting) ? nil : keyboardWarningAfterType()
             if submit { sendReturnKey() }
             let prefix = clearFirst ? "Cleared then typed: " : "Typed: "
             let msg = text.isEmpty && clearFirst ? "Cleared focused field" : (prefix + text + (submit ? " + Return" : ""))
@@ -2359,9 +2574,10 @@ class ActionHandler {
     /// After key-event typing: whether the keyboard is (back) up. Attaching
     /// the virtual keyboard minimizes the on-screen one, so give it a moment.
     private func keyboardReturns() -> Bool {
-        for i in 0..<4 {
+        let waits: [useconds_t] = [50_000, 100_000, 150_000, 200_000]
+        for (i, delay) in waits.enumerated() {
             if keyboardUp() { return true }
-            if i < 3 { usleep(300_000) }
+            if i < waits.count - 1 { usleep(delay) }
         }
         return false
     }
@@ -4776,14 +4992,19 @@ class ActionHandler {
     /// Keyboard node; a third-party one (Gboard, Sogou…) runs in its own
     /// process and leaves only its host in the app's tree, the element with
     /// identifier "inputView", docked at the bottom of the screen.
-    private func keyboardTop(in tree: String) -> Double? {
-        let h = pointSize.height
+    private func keyboardTop(in tree: String, screenHeight: Double? = nil) -> Double? {
+        let h = screenHeight ?? pointSize.height
         for line in tree.split(separator: "\n") {
             let l = line.drop(while: { $0 == " " })
-            guard l.hasPrefix("Keyboard,") || l.contains("id: 'inputView'"), let f = Self.frameOf(l) else { continue }
+            let isKeyboardHost = l.hasPrefix("Keyboard,")
+                || l.contains("id: 'inputView'")
+                || l.contains("id: 'UIInputSetHostView'")
+                || l.contains("id: 'UIRemoteKeyboardWindow'")
+                || l.contains("id: 'TUISystemInputAssistantView'")
+            guard isKeyboardHost, let f = Self.frameOf(l) else { continue }
             if l.hasPrefix("Keyboard,") {
                 if f[3] > 0 { return f[1] }
-            } else if f[3] >= 120, f[1] + 100 < h, f[1] + f[3] >= h - 2 {
+            } else if f[3] >= 120, f[1] + 100 < h, f[1] + f[3] >= h - 4 {
                 return f[1]
             }
         }
@@ -4799,12 +5020,11 @@ class ActionHandler {
 
     /// The keyboard's top from one capped, shallow request (see keyboardState).
     private func shallowKeyboardTop(_ bid: String) -> Double? {
-        // Five levels: a third-party keyboard's host ("inputView") sits at
-        // Application > Window > Other > Other > inputView.
-        guard let root = ForegroundApp.boundedSnapshot(forBundleID: bid, maxDepth: 5, maxChildren: 200) else { return nil }
+        // 12 levels covers both UIKit inputView hosts and deeper SwiftUI / third-party IME trees.
+        guard let root = ForegroundApp.boundedSnapshot(forBundleID: bid, maxDepth: 12, maxChildren: 200) else { return nil }
         var n = 0
         var t: ObjCBool = false
-        return ForegroundApp.renderBoundedSnapshot(root, maxDepth: 5, maxElements: 800,
+        return ForegroundApp.renderBoundedSnapshot(root, maxDepth: 12, maxElements: 800,
                                                    nodesWritten: &n, truncated: &t).flatMap { keyboardTop(in: $0) }
     }
 

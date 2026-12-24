@@ -11,9 +11,9 @@ final class SpeechPipeline {
 
         var description: String {
             switch self {
-            case .microphoneDenied: "Microphone access was denied."
-            case .speechDenied: "Speech recognition access was denied."
-            case .recognizerUnavailable: "Speech recognition is not available for this language."
+            case .microphoneDenied: "麦克风权限被拒绝。"
+            case .speechDenied: "语音识别权限被拒绝，请在系统设置中允许 Siri Auto 使用语音识别。"
+            case .recognizerUnavailable: "当前语言暂不支持系统语音识别。"
             }
         }
     }
@@ -24,9 +24,10 @@ final class SpeechPipeline {
     var onUtterance: ((String) -> Void)?
 
     /// Seconds without a transcript change that end an utterance.
-    var endpointSilence: TimeInterval = 0.7
+    var endpointSilence: TimeInterval = 0.5
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let recognizer = SFSpeechRecognizer(locale: Locale.autoupdatingCurrent)
+        ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
 

@@ -216,6 +216,63 @@ final class ElementListTests: XCTestCase {
         XCTAssertEqual(elements.map(\.index), [1, 2])
     }
 
+    func testThirdPartyKeyboardInputViewWithLocalCoordsIsExcludedAndOccludesUnderlyingControls() {
+        let nodes = PageSource.parse("""
+        Application, label: 'WeChat', {{0, 0}, {402, 874}}
+          TextView, label: 'Message', {{16, 468}, {320, 38}}
+          Button, label: 'Send', {{344, 468}, {48, 38}}
+          Button, label: 'Hidden Tab', {{16, 790}, {80, 44}}
+          Other, id: 'inputView', {{0, 520}, {402, 354}}
+            Other, {{0, 0}, {402, 354}}
+              Key, label: 'q', id: 'key_pos_0_0', {{4, 54}, {36, 46}}
+              Key, label: 'w', id: 'key_pos_0_1', {{44, 54}, {36, 46}}
+              Button, label: '发送', id: 'key_pos_action', {{310, 220}, {88, 46}}
+        """)
+        let screen = Frame(x: 0, y: 0, width: 402, height: 874)
+        XCTAssertTrue(ElementList.hasKeyboard(in: nodes, screen: screen))
+        XCTAssertEqual(ElementList.keyboardTop(in: nodes, screen: screen), 520)
+        let elements = ElementList.elements(from: nodes, screen: screen)
+        // Keys inside third-party inputView must not leak at y=54..220, and controls behind
+        // y>=520 must be omitted while the input bar above y=520 stays tappable.
+        XCTAssertEqual(elements.map(\.label), ["Message", "Send"])
+    }
+
+    func testRemoteBottomSheetWithoutNavigationBarTranslatesLocalCoordinates() {
+        let nodes = PageSource.parse("""
+        Application, label: 'Shop', {{0, 0}, {402, 874}}
+          Sheet, {{0, 420}, {402, 454}}
+            Other, {{0, 0}, {402, 454}}
+              StaticText, label: 'Select Option', {{16, 20}, {200, 24}}
+              Button, label: 'Confirm', {{16, 360}, {370, 48}}
+        """)
+        let elements = ElementList.elements(from: nodes, screen: Frame(x: 0, y: 0, width: 402, height: 874))
+        XCTAssertEqual(elements.map(\.label), ["Select Option", "Confirm"])
+        XCTAssertEqual(elements.map(\.centerY), [452, 804])
+    }
+
+    func testCalculatorOnIPhone17ProWidth402FindsUnlistedEqualsKeyWithRoundingJitter() {
+        // On a 402pt iPhone 17 Pro, 4-column keypad widths are 86.5pt and alternate 86/87 after rounding.
+        let xs: [Double] = [16, 111, 205, 300]
+        let widths: [Double] = [86, 87, 86, 87]
+        let ys: [Double] = [600, 656, 712, 768]
+        var listed: [ScreenElement] = []
+        for (r, y) in ys.enumerated() {
+            for (c, x) in xs.enumerated() {
+                if r == 3 && c == 3 { continue } // Missing '=' key
+                let jitterX = (r % 2 == 1 && c == 1) ? x - 1 : x
+                listed.append(ScreenElement(index: listed.count + 1, kind: "Key", label: "k\(r)\(c)",
+                                            x: jitterX, y: y, width: widths[c], height: 48))
+            }
+        }
+        let filled = ElementList.addingUnlistedKeys(to: listed)
+        XCTAssertEqual(filled.count, listed.count + 1)
+        let equals = filled.last
+        XCTAssertEqual(equals?.label, ElementList.unlistedKeyLabel)
+        XCTAssertEqual(equals?.x, 300)
+        XCTAssertEqual(equals?.y, 768)
+        XCTAssertTrue((86...87).contains(equals?.width ?? 0))
+    }
+
     func testOffScreenTinyAndDuplicateElementsAreLeftOut() {
         let nodes = PageSource.parse("""
         Application, label: 'App', {{0, 0}, {440, 956}}

@@ -38,7 +38,7 @@ enum ScreenTrust: Equatable {
     func permits(_ action: Action) -> Bool {
         switch (self, action) {
         case (.asObserved, _): true
-        case (.focusOnly, .type), (.focusOnly, .enter): true
+        case (.focusOnly, .type), (.focusOnly, .enter), (.focusOnly, .clearText): true
         default: false
         }
     }
@@ -48,13 +48,13 @@ enum ScreenTrust: Equatable {
         switch action {
         case .wait, .confirm, .say, .done:
             return self
-        case .type:
+        case .type, .clearText:
             return .focusOnly
-        case .enter, .swipe, .home, .open:
+        case .enter, .swipe, .home, .open, .openURL, .tapText, .scrollToText, .doubleTap, .longPress:
             return .unknown
         case .tap(let index):
             guard let element = observation.element(index) else { return .unknown }
-            if element.isKey { return self }
+            if element.isKey || element.isToggle { return self }
             return element.isTextInput ? .focusOnly : .unknown
         case .tapPoint(let x, let y):
             if observation.isOnKeypad(x: x, y: y) { return self }

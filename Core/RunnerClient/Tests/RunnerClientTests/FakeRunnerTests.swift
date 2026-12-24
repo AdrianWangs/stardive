@@ -313,6 +313,88 @@ final class FakeRunnerTests: XCTestCase {
         }
     }
 
+    func testFastObserveUsesSingleAtomicRPCWhenAdvertisedAndFallsBackWhenMissing() async throws {
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let source = """
+        Application, label: 'Notes', {{0, 0}, {402, 874}}
+          TextView, label: 'Note', {{16, 120}, {370, 200}}
+          Button, label: 'Hidden', {{16, 720}, {370, 44}}
+        """
+        let runner = try await FakeRunner { call in
+            switch call.method {
+            case "device_info":
+                .result(["point_width": 402, "point_height": 874, "capabilities": .array(["envelope_v1", "fast_observe"])])
+            case "observe":
+                .result([
+                    "source": .string(source),
+                    "bundle_id": "com.apple.mobilenotes",
+                    "point_width": 402, "point_height": 874,
+                    "data": .string(jpeg.base64EncodedString()),
+                    "keyboard": ["visible": true, "covers_from_y": 540],
+                ])
+            default:
+                .rpcError(code: -32601, message: "Unexpected call \(call.method)")
+            }
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        _ = try await client.call("device_info")
+        let seen = try await client.observe(includeImage: true)
+
+        XCTAssertEqual(seen.jpeg, jpeg)
+        XCTAssertEqual([seen.width, seen.height], [402, 874])
+        XCTAssertTrue(seen.keyboardVisible)
+        XCTAssertEqual(seen.keyboardTop, 540)
+        XCTAssertEqual(seen.elements.map(\.label), ["Note"], "controls behind keyboard are omitted")
+        XCTAssertEqual(runner.calls.map(\.method), ["device_info", "observe"])
+    }
+
+    func testResolveAppCachesResolvedBundleIDAndEvictsOnLaunchFailure() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.withLock { defer { value += 1 }; return value } }
+        }
+        let launchCount = Counter()
+        let runner = try await FakeRunner { call in
+            switch call.method {
+            case "resolve_app":
+                return .result(["apps": .array([["name": "Maps", "bundle_id": "com.apple.Maps"]])])
+            case "launch_app":
+                if launchCount.next() == 1 {
+                    return .rpcError(code: -32000, message: "stale")
+                }
+                return .result(["message": "ok"])
+            case "is_locked":
+                return .result(["locked": false])
+            default:
+                return .result([:])
+            }
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        try await client.perform(.open(app: "Maps"), decidedFrom: calculator)
+        try await client.perform(.open(app: "maps"), decidedFrom: calculator)
+        // First open resolved once, second used cache then failed launch, evicted cache, re-resolved & succeeded.
+        XCTAssertEqual(runner.calls.map(\.method), [
+            "resolve_app", "launch_app",
+            "launch_app", "is_locked", "resolve_app", "launch_app",
+        ])
+    }
+
+    func testOnePointRoundingDifferenceBetweenTreeAndScreenshotIsAccepted() async throws {
+        let runner = try await FakeRunner { call in
+            switch call.method {
+            case "page_source": .result(["source": "Application, {{0, 0}, {402, 874}}"])
+            case "screenshot": .result(["data": "AQID", "point_width": 402.5, "point_height": 874.0])
+            default: .rpcError(code: -32601, message: "Unexpected call")
+            }
+        }
+        defer { runner.stop() }
+        let seen = try await runner.client().observe(includeImage: true)
+        XCTAssertEqual([seen.width, seen.height], [402, 874])
+    }
+
     // MARK: - Transport
 
     func testRepliesAreOpenedAndEveryCallHasAFreshNonce() async throws {
@@ -423,6 +505,90 @@ final class FakeRunnerTests: XCTestCase {
         await assertThrows(RunnerError.invalidResponse("the pairing reply carries no 32-byte key")) {
             _ = try await RunnerClient(port: runner.port, credentials: nil).pair(clientName: "Stardive")
         }
+    }
+
+    func testOpenCuratedChineseAppLaunchesDirectlyWithoutNetworkResolveAndFallsBackToSuperApp() async throws {
+        let runner = try await FakeRunner { request in
+            switch request.method {
+            case "launch_app":
+                let bid = request.params["bundle_id"]?.stringValue ?? ""
+                if bid == "com.meituan.imeituan" || bid == "com.tencent.xin" {
+                    return .result(["launched": true])
+                }
+                return .rpcError(code: -32000, message: "Could not activate '\(bid)'")
+            case "is_locked":
+                return .result(["locked": false])
+            default:
+                return .rpcError(code: -32601, message: "Unexpected call \(request.method)")
+            }
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        let obs = Observation(jpeg: nil, width: 402, height: 874, elements: [])
+
+        try await client.perform(.open(app: "微信"), decidedFrom: obs)
+        try await client.perform(.open(app: "美团外卖"), decidedFrom: obs)
+
+        let launched = runner.calls
+            .filter { $0.method == "launch_app" }
+            .compactMap { $0.params["bundle_id"]?.stringValue }
+        XCTAssertEqual(launched, ["com.tencent.xin", "com.meituan.takeaway", "com.meituan.imeituan"])
+        XCTAssertTrue(runner.calls.filter { $0.method == "resolve_app" }.isEmpty, "curated apps launch without blocking resolve_app calls")
+    }
+
+    func testOpenUncuratedChineseAppFallsBackToCNStoreLookup() async throws {
+        let runner = try await FakeRunner { request in
+            switch request.method {
+            case "resolve_app":
+                let text = request.params["text"]?.stringValue ?? ""
+                let country = request.params["country"]?.stringValue
+                if text == "盒马", country == "cn" {
+                    return .result(["apps": .array([["name": "盒马", "bundle_id": "com.wdk.hmxs"]])])
+                }
+                return .result(["apps": .array([])])
+            case "launch_app":
+                let bid = request.params["bundle_id"]?.stringValue ?? ""
+                if bid == "com.wdk.hmxs" {
+                    return .result(["launched": true])
+                }
+                return .rpcError(code: -32000, message: "Could not activate '\(bid)'")
+            case "is_locked":
+                return .result(["locked": false])
+            default:
+                return .result([:])
+            }
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        let obs = Observation(jpeg: nil, width: 402, height: 874, elements: [])
+
+        try await client.perform(.open(app: "盒马"), decidedFrom: obs)
+
+        let launched = runner.calls
+            .filter { $0.method == "launch_app" }
+            .compactMap { $0.params["bundle_id"]?.stringValue }
+        XCTAssertEqual(launched, ["com.wdk.hmxs"])
+        let cnQueries = runner.calls
+            .filter { $0.method == "resolve_app" && $0.params["country"]?.stringValue == "cn" }
+        XCTAssertEqual(cnQueries.count, 1)
+    }
+
+    func testNewExtendedActionsSendExpectedRunnerRPCs() async throws {
+        let runner = try await FakeRunner { _ in .result(["message": "ok"]) }
+        defer { runner.stop() }
+        let client = runner.client()
+
+        try await client.perform(.clearText, decidedFrom: calculator)
+        try await client.perform(.openURL(url: "weixin://"), decidedFrom: calculator)
+        try await client.perform(.doubleTap(element: 1), decidedFrom: calculator)
+        try await client.perform(.longPress(element: 1), decidedFrom: calculator)
+
+        XCTAssertEqual(runner.calls, [
+            .init("clear_text", ["settle": false]),
+            .init("open_url", ["url": "weixin://", "settle": false]),
+            .init("double_tap", ["x": 64, "y": 702, "settle": false]),
+            .init("long_press", ["x": 64, "y": 702, "duration": 1, "settle": false]),
+        ])
     }
 
     private func assertThrows(_ expected: RunnerError, _ body: () async throws -> Void,

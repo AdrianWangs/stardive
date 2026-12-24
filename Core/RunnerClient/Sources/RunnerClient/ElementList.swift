@@ -20,18 +20,21 @@ import StardiveProtocol
 /// Labels carry the state a model needs: a switch reads "Airplane Mode (off)", a text or text
 /// field with a value "Edit field (0)". Line breaks in labels become spaces.
 enum ElementList {
-    static func elements(from nodes: [PageNode], screen: Frame) -> [ScreenElement] {
+    static func elements(from nodes: [PageNode], screen: Frame, keyboardTop: Double? = nil) -> [ScreenElement] {
+        let detectedKeyboardTop = self.keyboardTop(in: nodes, screen: screen)
+        let effectiveKeyboardTop = Self.effectiveKeyboardTop(reported: keyboardTop, detected: detectedKeyboardTop, screen: screen)
         var listed: [ScreenElement] = []
         var ancestors: [Ancestor] = []
         for (index, input) in nodes.enumerated() {
             var node = input
             while let last = ancestors.last, last.depth >= node.depth { ancestors.removeLast() }
-            let sheet = ancestors.last?.sheet ?? localSheet(in: nodes, at: index, ancestors: ancestors, screen: screen)
+            let sheet = ancestors.last?.sheet ?? localContainer(in: nodes, at: index, ancestors: ancestors, screen: screen)
             if let sheet {
                 node.frame.x += sheet.x
                 node.frame.y += sheet.y
             }
-            let inKeyboard = node.kind == "Keyboard" || ancestors.last?.inKeyboard == true
+            let inKeyboard = ancestors.last?.inKeyboard == true
+                || isKeyboardContainer(in: nodes, at: index, frame: node.frame, ancestors: ancestors, screen: screen)
             var entry = Ancestor(depth: node.depth, kind: node.kind, frame: node.frame, sheet: sheet,
                                  inKeyboard: inKeyboard, listedLabel: nil)
             defer { ancestors.append(entry) }
@@ -39,6 +42,12 @@ enum ElementList {
             guard !inKeyboard, listedKinds.contains(node.kind),
                   let visible = node.frame.intersection(sheet ?? screen),
                   visible.width >= minimumVisibleSide, visible.height >= minimumVisibleSide else { continue }
+            // Skip underlying app controls buried behind a visible keyboard so taps never land on
+            // keyboard keys instead of the occluded control. Controls on an accessory bar above
+            // the keyboard keep centerY < effectiveKeyboardTop and stay listed.
+            if let kbTop = effectiveKeyboardTop, visible.y + visible.height / 2 >= kbTop + 2 {
+                continue
+            }
             let label = displayLabel(node)
             guard !label.isEmpty || !node.identifier.isEmpty else { continue }
 
@@ -57,32 +66,131 @@ enum ElementList {
         return addingUnlistedKeys(to: listed)
     }
 
-    /// Embedded pickers can restart their coordinate system at (0, 0). Require both a
-    /// host-sized local root and a full-width navigation bar outside the host's screen
-    /// frame. A sheet alone isn't evidence: most descendants already use screen points.
-    private static func localSheet(in nodes: [PageNode], at index: Int, ancestors: [Ancestor], screen: Frame) -> Frame? {
+    /// Whether the tree contains a system keyboard or a third-party keyboard extension host.
+    static func hasKeyboard(in nodes: [PageNode], screen: Frame) -> Bool {
+        keyboardTop(in: nodes, screen: screen) != nil
+    }
+
+    /// Top edge (in screen points) of a visible system or third-party keyboard found in `nodes`,
+    /// or nil when none is present.
+    static func keyboardTop(in nodes: [PageNode], screen: Frame) -> Double? {
+        var ancestors: [Ancestor] = []
+        var top: Double?
+        for (index, input) in nodes.enumerated() {
+            var node = input
+            while let last = ancestors.last, last.depth >= node.depth { ancestors.removeLast() }
+            let sheet = ancestors.last?.sheet ?? localContainer(in: nodes, at: index, ancestors: ancestors, screen: screen)
+            if let sheet {
+                node.frame.x += sheet.x
+                node.frame.y += sheet.y
+            }
+            let isKb = isKeyboardContainer(in: nodes, at: index, frame: node.frame, ancestors: ancestors, screen: screen)
+            let inKeyboard = ancestors.last?.inKeyboard == true || isKb
+            ancestors.append(Ancestor(depth: node.depth, kind: node.kind, frame: node.frame, sheet: sheet,
+                                      inKeyboard: inKeyboard, listedLabel: nil))
+            if isKb, node.frame.height > 0, node.frame.y >= 0, node.frame.y < screen.height {
+                top = min(top ?? node.frame.y, node.frame.y)
+            }
+        }
+        return top
+    }
+
+    private static func effectiveKeyboardTop(reported: Double?, detected: Double?, screen: Frame) -> Double? {
+        let minTop = screen.height * 0.35
+        let validReported = reported.flatMap { $0 >= minTop && $0 < screen.height ? $0 : nil }
+        let validDetected = detected.flatMap { $0 >= minTop && $0 < screen.height ? $0 : nil }
+        switch (validReported, validDetected) {
+        case let (a?, b?): return min(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Identifies both Apple's `Keyboard` node and third-party / remote keyboard extension hosts
+    /// (e.g. WeType, Sogou, Baidu, Gboard) which expose `Other` with `id: 'inputView'` or a
+    /// bottom-anchored container full of letter keys rather than a `Keyboard` node.
+    private static func isKeyboardContainer(
+        in nodes: [PageNode], at index: Int, frame: Frame, ancestors: [Ancestor], screen: Frame
+    ) -> Bool {
+        let node = nodes[index]
+        if node.kind == "Keyboard" { return true }
+        guard node.kind == "Other" || node.kind == "Window" else { return false }
+        let bottomAnchored = screen.height > 0 && screen.width > 0
+            && frame.width >= screen.width * 0.85
+            && frame.height >= 120
+            && frame.y >= screen.height * 0.25
+            && frame.maxY >= screen.height - 4
+        guard bottomAnchored else { return false }
+
+        let id = node.identifier.lowercased()
+        if id == "inputview" || id.contains("inputview") || id.contains("uiremotekeyboard")
+            || id.contains("uiinputsethost") || id.contains("tuisysteminputassistant")
+            || id.contains("tuipredictionview") || id.contains("candidateview") {
+            return true
+        }
+        // Only inspect leaf-most bottom containers (not full-screen wrappers) to avoid scanning
+        // huge app trees repeatedly, and skip anything inside a scrolling view.
+        guard !ancestors.contains(where: { isScrollingContainer($0.kind) }) else { return false }
+        var letterKeys = 0
+        var positionedKeys = 0
+        for child in nodes[(index + 1)...] {
+            if child.depth <= node.depth { break }
+            if child.kind == "Keyboard" { return false }
+            guard child.kind == "Key" else { continue }
+            if child.identifier.hasPrefix("key_pos_") { positionedKeys += 1 }
+            if child.label.count == 1, child.label.first?.isLetter == true { letterKeys += 1 }
+            if letterKeys >= 10 || positionedKeys >= 10 { return true }
+        }
+        return false
+    }
+
+    /// Embedded pickers, remote sheets, and third-party keyboard extensions can restart their
+    /// coordinate system at (0, 0). Require a host-sized (or host-bounded) local root inside an
+    /// offset host AND unambiguous evidence that its non-scrolling descendants lie in local
+    /// coordinates rather than screen coordinates. A sheet alone isn't evidence: most descendants
+    /// already use screen points.
+    private static func localContainer(in nodes: [PageNode], at index: Int, ancestors: [Ancestor], screen: Frame) -> Frame? {
         let root = nodes[index]
         guard root.kind == "Other", root.frame.x == 0, root.frame.y == 0,
+              root.frame.width > 0, root.frame.height > 0,
               let parent = ancestors.last else { return nil }
         let host = parent.frame
-        guard parent.depth + 1 == root.depth, parent.kind == "Other" || parent.kind == "Sheet",
+        guard parent.depth + 1 == root.depth,
+              parent.kind == "Other" || parent.kind == "Sheet" || parent.kind == "Window",
               host.x > 0 || host.y > 0, host.intersection(screen) == host,
-              root.frame.width == host.width, root.frame.height == host.height,
+              root.frame.width <= host.width + 2, root.frame.height <= host.height + 2,
+              root.frame.width >= host.width * 0.5, root.frame.height >= host.height * 0.5,
               !ancestors.contains(where: { isScrollingContainer($0.kind) }) else { return nil }
 
+        let sameSize = abs(root.frame.width - host.width) <= 2 && abs(root.frame.height - host.height) <= 2
         var scrollingDepth: Int?
+        var localEvidence = 0
+        var screenOnlyEvidence = 0
         for child in nodes[(index + 1)...] {
             if child.depth <= root.depth { break }
             if let scrollingDepth, child.depth > scrollingDepth { continue }
             scrollingDepth = isScrollingContainer(child.kind) ? child.depth : nil
+            let f = child.frame
+            guard f.width > 0, f.height > 0 else { continue }
             if child.kind == "NavigationBar" {
-                let bar = child.frame
-                guard bar.x == 0, bar.width == host.width, bar.height > 0,
-                      root.frame.contains(bar), !host.contains(bar) else { return nil }
+                guard sameSize, f.x == 0, abs(f.width - host.width) <= 2,
+                      root.frame.contains(f), !host.contains(f) else { return nil }
                 return host
             }
+            // A non-scrolling control that lies cleanly inside `root` (local space) and outside
+            // `host` (e.g. y < host.y or x < host.x) is direct evidence of local coordinates.
+            if child.kind == "Key" || child.kind == "Button" || child.kind == "Toolbar"
+                || child.kind == "StaticText" || child.kind == "TextField" || child.kind == "SearchField"
+                || child.kind == "TextView" || child.kind == "Cell" {
+                if root.frame.contains(f) && !host.contains(f) {
+                    localEvidence += 1
+                } else if host.contains(f) && !root.frame.contains(f) {
+                    screenOnlyEvidence += 1
+                }
+            }
         }
-        return nil
+        return localEvidence > 0 && screenOnlyEvidence == 0 ? host : nil
     }
 
     private static func isScrollingContainer(_ kind: String) -> Bool {
@@ -101,28 +209,46 @@ enum ElementList {
     /// model to identify in the screenshot.
     ///
     /// Each key size is its own grid (Calculator has a block of small scientific keys above the
-    /// large ones). A grid needs at least five keys in two or more rows and columns, and nothing
-    /// is added to one with more than two empty cells: a keypad with that many holes is laid out
-    /// that way on purpose.
+    /// large ones). Sizes and column/row positions are clustered within 2 points so fractional
+    /// layouts on narrower screens (such as 402pt iPhone Pro models, where 4-column keys alternate
+    /// between 86pt and 87pt after rounding) stay in one grid. A grid needs at least five keys in
+    /// two or more rows and columns, and nothing is added to one with more than two empty cells: a
+    /// keypad with that many holes is laid out that way on purpose.
     static func addingUnlistedKeys(to listed: [ScreenElement]) -> [ScreenElement] {
         let keys = listed.filter { $0.kind == "Key" }
-        let grids = Dictionary(grouping: keys) { [$0.width.rounded(), $0.height.rounded()] }
+        var sizeClusters: [[ScreenElement]] = []
+        for key in keys {
+            if let match = sizeClusters.firstIndex(where: { cluster in
+                let ref = cluster[0]
+                return abs(ref.width - key.width) <= 2 && abs(ref.height - key.height) <= 2
+            }) {
+                sizeClusters[match].append(key)
+            } else {
+                sizeClusters.append([key])
+            }
+        }
         var result = listed
-        for size in grids.keys.sorted(by: { ($0[0], $0[1]) < ($1[0], $1[1]) }) {
-            guard let grid = grids[size], grid.count >= 5 else { continue }
-            let columns = Set(grid.map { $0.x.rounded() }).sorted()
-            let rows = Set(grid.map { $0.y.rounded() }).sorted()
+        let orderedClusters = sizeClusters
+            .filter { $0.count >= 5 }
+            .map { cluster -> (width: Double, height: Double, keys: [ScreenElement]) in
+                (median(cluster.map(\.width)).rounded(), median(cluster.map(\.height)).rounded(), cluster)
+            }
+            .sorted { ($0.width, $0.height) < ($1.width, $1.height) }
+
+        for group in orderedClusters {
+            let columns = clusterValues(group.keys.map(\.x), tolerance: 2)
+            let rows = clusterValues(group.keys.map(\.y), tolerance: 2)
             guard columns.count >= 2, rows.count >= 2 else { continue }
 
             var empty: [Frame] = []
             for y in rows {
                 for x in columns {
-                    let centreX = x + size[0] / 2, centreY = y + size[1] / 2
+                    let centreX = x + group.width / 2, centreY = y + group.height / 2
                     let covered = result.contains { element in
                         centreX >= element.x && centreX <= element.x + element.width
                             && centreY >= element.y && centreY <= element.y + element.height
                     }
-                    if !covered { empty.append(Frame(x: x, y: y, width: size[0], height: size[1])) }
+                    if !covered { empty.append(Frame(x: x, y: y, width: group.width, height: group.height)) }
                 }
             }
             guard empty.count <= 2 else { continue }
@@ -132,6 +258,26 @@ enum ElementList {
             }
         }
         return result
+    }
+
+    private static func clusterValues(_ values: [Double], tolerance: Double) -> [Double] {
+        let sorted = values.sorted()
+        var clusters: [[Double]] = []
+        for value in sorted {
+            if let last = clusters.last?.last, abs(value - last) <= tolerance {
+                clusters[clusters.count - 1].append(value)
+            } else {
+                clusters.append([value])
+            }
+        }
+        return clusters.map { median($0).rounded() }
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        let mid = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
     }
 
     /// Element kinds a user can act on or read.

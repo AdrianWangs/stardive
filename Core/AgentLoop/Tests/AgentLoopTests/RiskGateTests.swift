@@ -110,4 +110,23 @@ final class RiskGateTests: XCTestCase {
         XCTAssertEqual(RiskGate.words(in: "com.app.Place-Order_2"), ["com", "app", "place", "order", "2"])
         XCTAssertEqual(RiskGate.words(in: "Buy for $4.99"), ["buy", "for", "4", "99"])
     }
+
+    func testChinesePaymentCommitButtonsAreGatedWithoutBlockingIntermediateCheckout() {
+        let screen = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "加入购物车", ""),
+            ("Button", "选好了", ""),
+            ("Button", "去结算", ""),
+            ("Button", "提交订单", ""),
+            ("Button", "立即支付 ¥32.5", ""),
+            ("Button", "确认删除", ""),
+            ("Button", "美团外卖提交订单满30减5超值店铺限时活动推荐", ""),
+        ]))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 1), in: screen))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 2), in: screen))
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 3), in: screen))
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 4), in: screen), "Tap 提交订单")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 5), in: screen), "Tap 立即支付 ¥32.5")
+        XCTAssertEqual(RiskGate.risk(of: .tap(element: 6), in: screen), "Tap 确认删除")
+        XCTAssertNil(RiskGate.risk(of: .tap(element: 7), in: screen))
+    }
 }

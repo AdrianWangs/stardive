@@ -52,15 +52,27 @@ public struct Observation: Sendable, Equatable {
     /// Bundle identifier of the app in front; empty when unknown.
     public var appBundleID: String
     public var keyboardVisible: Bool
+    /// Top edge of the on-screen keyboard in points, when visible and known.
+    public var keyboardTop: Double?
     public var capturedAt: Date
 
-    public init(jpeg: Data?, width: Double, height: Double, elements: [ScreenElement], appBundleID: String = "", keyboardVisible: Bool = false, capturedAt: Date = Date()) {
+    public init(
+        jpeg: Data?,
+        width: Double,
+        height: Double,
+        elements: [ScreenElement],
+        appBundleID: String = "",
+        keyboardVisible: Bool = false,
+        keyboardTop: Double? = nil,
+        capturedAt: Date = Date()
+    ) {
         self.jpeg = jpeg
         self.width = width
         self.height = height
         self.elements = elements
         self.appBundleID = appBundleID
         self.keyboardVisible = keyboardVisible
+        self.keyboardTop = keyboardTop
         self.capturedAt = capturedAt
     }
 
@@ -82,11 +94,17 @@ public enum SwipeDirection: String, Sendable, Codable, CaseIterable {
 ///
 ///     tap <number>              a listed element
 ///     tap_xy <x> <y>            a point, in points, when no listed element fits
+///     tap_text "<label>"        find and tap a control by label on the current or next screen
+///     scroll_to_text "<label>"  scroll down locally until a control matching label appears, then tap it
+///     double_tap <number>       double-tap a listed element
+///     long_press <number>       long-press a listed element
+///     clear_text                clear the focused text field
 ///     type "<text>"             into the focused field
 ///     enter                     the keyboard's Return, Search or Send key
 ///     swipe <up|down|left|right>
 ///     home
 ///     open "<app name>"
+///     open_url "<url>"          open a URL or app deep link directly
 ///     wait <seconds>
 ///     confirm "<what>"          the next action is risky; the loop counts down first
 ///     say "<text>"              a short answer for the user
@@ -94,11 +112,17 @@ public enum SwipeDirection: String, Sendable, Codable, CaseIterable {
 public enum Action: Sendable, Equatable {
     case tap(element: Int)
     case tapPoint(x: Double, y: Double)
+    case tapText(label: String)
+    case scrollToText(label: String)
+    case doubleTap(element: Int)
+    case longPress(element: Int)
+    case clearText
     case type(text: String)
     case enter
     case swipe(SwipeDirection)
     case home
     case open(app: String)
+    case openURL(url: String)
     case wait(seconds: Double)
     case confirm(what: String)
     case say(text: String)
@@ -175,12 +199,38 @@ public struct ModelRequest: Sendable {
     /// True while the user is still speaking: `instruction` then ends with their words so far,
     /// cut off mid-sentence, and the model is asked again as they say more.
     public var sentenceUnfinished: Bool
+    /// Earlier session turns and compressed rolling summary lines for cross-turn continuity.
+    public var sessionMemory: [String] = []
+    /// New user utterances captured in parallel while the current task is still running,
+    /// so the model can decide whether to keep executing, adjust the plan, or pivot.
+    public var pendingUserMessages: [String] = []
+    /// Persistent user-provided profile, preferences, addresses, and task rules.
+    public var userContext: String = ""
+    /// Auto-compressed summary of earlier steps dropped from `history` in long-running tasks.
+    public var compressedHistorySummary: String = ""
+    /// True when the loop intentionally omitted the screenshot for a fast text-only decision.
+    public var textOnlyMode: Bool = false
 
-    public init(instruction: String, observation: Observation, history: [CompletedStep] = [], sentenceUnfinished: Bool = false) {
+    public init(
+        instruction: String,
+        observation: Observation,
+        history: [CompletedStep] = [],
+        sentenceUnfinished: Bool = false,
+        sessionMemory: [String] = [],
+        pendingUserMessages: [String] = [],
+        userContext: String = "",
+        compressedHistorySummary: String = "",
+        textOnlyMode: Bool = false
+    ) {
         self.instruction = instruction
         self.observation = observation
         self.history = history
         self.sentenceUnfinished = sentenceUnfinished
+        self.sessionMemory = sessionMemory
+        self.pendingUserMessages = pendingUserMessages
+        self.userContext = userContext
+        self.compressedHistorySummary = compressedHistorySummary
+        self.textOnlyMode = textOnlyMode
     }
 }
 
