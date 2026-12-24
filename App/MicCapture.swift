@@ -190,16 +190,33 @@ final class MicCapture {
 
         func receive(_ buffer: AVReadOnlyAudioPCMBuffer) -> Float? {
             guard buffer.frameLength > 0, case .float(let channel) = buffer.channelData(0) else { return nil }
-            let (currentOutput, isMuted, currentConverter) = tapLock.withLock { (output, muted, converter) }
-            if isMuted { return 0 }
             return channel.withUnsafeBufferPointer { samples in
+                enum DispatchPayload {
+                    case pcm16(@Sendable (Data) -> Void, Data)
+                    case native((AVAudioPCMBuffer) -> Void)
+                    case none
+                }
+                let (isMuted, payload): (Bool, DispatchPayload) = tapLock.withLock {
+                    if muted { return (true, .none) }
+                    switch output {
+                    case .pcm16(let send):
+                        if let data = converter?.convert(samples) {
+                            return (false, .pcm16(send, data))
+                        }
+                        return (false, .none)
+                    case .native(let send):
+                        return (false, .native(send))
+                    case .meterOnly:
+                        return (false, .none)
+                    }
+                }
+                if isMuted { return 0 }
                 var sum: Float = 0
                 for sample in samples { sum += sample * sample }
-                switch currentOutput {
-                case .pcm16(let send):
-                    if let data = currentConverter?.convert(samples) { send(data) }
+                switch payload {
+                case .pcm16(let send, let data): send(data)
                 case .native(let send): send(AVAudioPCMBuffer(copying: buffer))
-                case .meterOnly: break
+                case .none: break
                 }
                 return min(1, (sum / Float(samples.count)).squareRoot() * 8)
             }

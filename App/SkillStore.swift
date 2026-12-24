@@ -165,7 +165,7 @@ final class SkillStore: ObservableObject {
         Self.match(utterance: utterance, in: skills)
     }
 
-    static func match(utterance: String, in skills: [SavedSkill]) -> SavedSkill? {
+    nonisolated static func match(utterance: String, in skills: [SavedSkill]) -> SavedSkill? {
         let normalizedUtterance = stripPoliteWrappers(normalize(utterance))
         guard !normalizedUtterance.isEmpty else { return nil }
 
@@ -188,7 +188,7 @@ final class SkillStore: ObservableObject {
         return bestSkill
     }
 
-    private static func matchScore(utterance: String, trigger: String) -> Int {
+    private nonisolated static func matchScore(utterance: String, trigger: String) -> Int {
         if utterance == trigger {
             return 1000 + trigger.count
         }
@@ -203,7 +203,7 @@ final class SkillStore: ObservableObject {
         return 0
     }
 
-    static func normalize(_ raw: String) -> String {
+    nonisolated static func normalize(_ raw: String) -> String {
         let trimmed = raw
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,7 +215,7 @@ final class SkillStore: ObservableObject {
         return collapsed.trimmingCharacters(in: punctuation)
     }
 
-    private static func stripPoliteWrappers(_ text: String) -> String {
+    private nonisolated static func stripPoliteWrappers(_ text: String) -> String {
         var result = text
         let prefixes = [
             "请帮我", "麻烦帮我", "帮我执行技能", "帮我运行技能", "帮我执行", "帮我运行",
