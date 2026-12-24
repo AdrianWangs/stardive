@@ -45,6 +45,8 @@ final class SessionController: ObservableObject {
         static let riskConfirmationMode = "riskConfirmationMode"
         static let dualModelEnabled = "dualModelEnabled"
         static let plannerActionModel = "plannerActionModel"
+        static let ttsMode = "ttsMode"
+        static let ttsRatePreset = "ttsRatePreset"
     }
 
     enum RiskConfirmationPreference: String, CaseIterable, Identifiable, Sendable {
@@ -447,6 +449,30 @@ final class SessionController: ObservableObject {
         defaults.set(preference == .skip, forKey: PreferenceKey.skipActionCountdowns)
     }
 
+    static func loadTTSMode(from defaults: UserDefaults = .standard) -> TTSMode {
+        guard let raw = defaults.string(forKey: PreferenceKey.ttsMode),
+              let mode = TTSMode(rawValue: raw) else {
+            return .off
+        }
+        return mode
+    }
+
+    static func saveTTSMode(_ mode: TTSMode, to defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: PreferenceKey.ttsMode)
+    }
+
+    static func loadTTSRatePreset(from defaults: UserDefaults = .standard) -> TTSRatePreset {
+        guard let raw = defaults.string(forKey: PreferenceKey.ttsRatePreset),
+              let preset = TTSRatePreset(rawValue: raw) else {
+            return .normal
+        }
+        return preset
+    }
+
+    static func saveTTSRatePreset(_ preset: TTSRatePreset, to defaults: UserDefaults = .standard) {
+        defaults.set(preset.rawValue, forKey: PreferenceKey.ttsRatePreset)
+    }
+
     static func makeLoopConfig(
         parallelListening: Bool,
         earlyStartWhileSpeaking: Bool,
@@ -559,6 +585,15 @@ final class SessionController: ObservableObject {
             island.alertsOnReply = replyAlertMode.alertsDynamicIsland
         }
     }
+    @Published var ttsMode = SessionController.loadTTSMode() {
+        didSet {
+            SessionController.saveTTSMode(ttsMode)
+            if ttsMode == .off { speaker.stop() }
+        }
+    }
+    @Published var ttsRatePreset = SessionController.loadTTSRatePreset() {
+        didSet { SessionController.saveTTSRatePreset(ttsRatePreset) }
+    }
     @Published var userContext = SessionController.loadUserContext() {
         didSet { SessionController.saveUserContext(userContext) }
     }
@@ -580,6 +615,7 @@ final class SessionController: ObservableObject {
     @Published private(set) var level: Float = 0
 
     private let mic = MicCapture()
+    private let speaker = SpeechSpeaker()
     private var appleSpeech: SpeechPipeline?
     private var inputMonitor: AudioInputMonitor?
     private var speechTask: Task<Void, Never>?
@@ -609,6 +645,12 @@ final class SessionController: ObservableObject {
 
     private init() {
         island.alertsOnReply = replyAlertMode.alertsDynamicIsland
+        speaker.onWillStartSpeaking = { [weak self] in
+            self?.setTTSMute(true)
+        }
+        speaker.onDidFinishSpeaking = { [weak self] in
+            self?.setTTSMute(false)
+        }
         NotificationCenter.default.addObserver(forName: .stardiveStopRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.stop() }
         }
@@ -787,11 +829,33 @@ final class SessionController: ObservableObject {
         }
     }
 
+    /// Gates microphone audio frames during TTS playback to prevent echo feedback while strictly
+    /// preserving any explicit manual mute or auto-mute state once playback finishes.
+    private func setTTSMute(_ muted: Bool) {
+        guard isTTSMuted != muted else { return }
+        isTTSMuted = muted
+        let effectiveMuted = SpeechSpeaker.effectiveMicMuted(
+            manual: isManuallyMuted,
+            auto: isAutoMuted,
+            tts: isTTSMuted
+        )
+        isMicMuted = effectiveMuted
+        mic.setGateMuted(effectiveMuted)
+        if effectiveMuted { level = 0 }
+        if isRunning {
+            refreshIslandForCurrentState()
+        }
+    }
+
     /// Synchronizes actual speech stream pause/resume and microphone frame gating against
     /// manual mute, auto-mute while acting, and TTS anti-echo mute states.
     private func syncSpeechMuteState() async {
         let shouldPauseSpeech = isManuallyMuted || isAutoMuted
-        let effectiveMuted = shouldPauseSpeech || isTTSMuted
+        let effectiveMuted = SpeechSpeaker.effectiveMicMuted(
+            manual: isManuallyMuted,
+            auto: isAutoMuted,
+            tts: isTTSMuted
+        )
         isMicMuted = effectiveMuted
         mic.setGateMuted(effectiveMuted)
         if effectiveMuted { level = 0 }
@@ -843,6 +907,7 @@ final class SessionController: ObservableObject {
         replyHoldTimer?.cancel()
         replyHoldTimer = nil
         replyHoldUntil = .distantPast
+        speaker.stop()
         muteSyncGeneration += 1
         isManuallyMuted = false
         isAutoMuted = false
@@ -1370,18 +1435,26 @@ final class SessionController: ObservableObject {
         let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
         if presented.requiresManualApproval {
             let detail = presented.heard
-            log.add("manual approval requested: \(detail)")
-            Task {
-                await ReplyNotifier.shared.postRiskApprovalRequest(detail)
+            if !requiresManualApproval {
+                log.add("manual approval requested: \(detail)")
+                let prompt = detail.isEmpty ? "有高风险操作等待你确认。" : "请确认是否执行：\(detail)"
+                speaker.speak(prompt, mode: ttsMode, rate: ttsRatePreset.rate)
+                Task {
+                    await ReplyNotifier.shared.postRiskApprovalRequest(detail)
+                }
             }
         } else if requiresManualApproval {
             ReplyNotifier.shared.clearRiskApprovalRequest()
         }
         if presented.needsHelp {
             let reason = presented.heard
-            log.add("need_help: \(reason)")
-            Task {
-                await ReplyNotifier.shared.postNeedHelpRequest(reason)
+            if !needsHelp {
+                log.add("need_help: \(reason)")
+                let prompt = reason.isEmpty ? "需要你处理当前验证后点击继续。" : "需要协助：\(reason)"
+                speaker.speak(prompt, mode: ttsMode, rate: ttsRatePreset.rate)
+                Task {
+                    await ReplyNotifier.shared.postNeedHelpRequest(reason)
+                }
             }
         } else if needsHelp {
             ReplyNotifier.shared.clearNeedHelpRequest()
@@ -1390,6 +1463,7 @@ final class SessionController: ObservableObject {
             lastReply = reply
             transcript.append(TranscriptEntry(role: .assistant, text: reply))
             log.add("ai reply: \(reply)")
+            speaker.speak(reply, mode: ttsMode, rate: ttsRatePreset.rate)
             let holdSeconds = IslandController.minimumReplyHoldDuration
             replyHoldUntil = .now.addingTimeInterval(holdSeconds)
             replyHoldTimer?.cancel()
@@ -1505,6 +1579,7 @@ final class SessionController: ObservableObject {
             "heard": heard,
             "last_reply": lastReply,
             "reply_alert_mode": replyAlertMode.rawValue,
+            "tts_mode": ttsMode.rawValue,
             "mic_muted": isMicMuted,
             "needs_help": needsHelp,
             "requires_manual_approval": requiresManualApproval,

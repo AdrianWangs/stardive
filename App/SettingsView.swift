@@ -135,6 +135,20 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("reply-alert-mode")
+                    Picker("语音播报 AI 回复（TTS）", selection: $session.ttsMode) {
+                        ForEach(TTSMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .accessibilityIdentifier("tts-mode")
+                    if session.ttsMode != .off {
+                        Picker("播报语速", selection: $session.ttsRatePreset) {
+                            ForEach(TTSRatePreset.allCases) { preset in
+                                Text(preset.title).tag(preset)
+                            }
+                        }
+                        .accessibilityIdentifier("tts-rate")
+                    }
                     if session.replyAlertMode.postsNotificationBanner, notificationStatus == .denied {
                         HStack(spacing: 8) {
                             Image(systemName: "bell.slash.fill")
@@ -150,9 +164,9 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("AI 回复展示")
+                    Text("AI 回复展示与语音播报")
                 } footer: {
-                    Text(session.replyAlertMode.footer)
+                    Text(session.replyAlertMode.footer + "\n" + session.ttsMode.footer)
                 }
                 .task {
                     notificationStatus = await ReplyNotifier.shared.authorizationStatus()

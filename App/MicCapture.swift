@@ -54,8 +54,12 @@ final class MicCapture {
             return
         }
         let session = AVAudioSession.sharedInstance()
-        // Mixing keeps other apps' audio playing while we listen.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
+        // Mixing keeps other apps' audio playing while we listen, and Bluetooth options route TTS cleanly to AirPods.
+        try session.setCategory(
+            .playAndRecord,
+            mode: .default,
+            options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+        )
         try session.setActive(true)
 
         do {
