@@ -148,4 +148,48 @@ final class DualModelRoutingTests: XCTestCase {
         XCTAssertEqual(plannerB.requests.count, 1, "script failure must hand over to Planner")
         XCTAssertTrue(plannerB.requests.values[0].recoveryHint.contains("script stopped"))
     }
+
+    func testPlannerTimeoutFallsBackToFastActorAndTriggersCooldown() async {
+        let screen1 = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "外卖", ""),
+        ]))
+        let screen2 = Screens.screen(app: "com.meituan.imeituan", Screens.column([
+            ("Button", "搜索", ""),
+        ]))
+        let planner = FakeModel()
+        let h = Harness(screen: screen1) {
+            $0.plannerModel = planner
+        }
+        h.phone.react { action in
+            if case .tap = action { return screen2 }
+            return nil
+        }
+
+        // Planner times out before emitting any action -> Fast Actor seamlessly rescues!
+        planner.reply(steps: [.fail("No response from the model in 25 seconds")])
+        h.model.reply(.tap(element: 1))
+        h.model.reply(.done(summary: "已通过日常执行模型完成"))
+
+        await h.say("帮我对比三家外卖并选最划算的")
+        await h.backToListening()
+
+        XCTAssertEqual(planner.requests.count, 1, "Planner tried once then cooled down")
+        XCTAssertEqual(h.model.requests.count, 2, "Fast Actor rescued round 0 and completed round 1")
+        XCTAssertEqual(h.metrics.values.last?.outcome, .done)
+    }
+
+    func testEverydayMultiClauseInstructionStartsImmediatelyOnFastActor() async {
+        let planner = FakeModel()
+        let h = Harness(screen: Screens.home) {
+            $0.plannerModel = planner
+        }
+        h.model.reply(.open(app: "微信"), .done(summary: "已打开微信"))
+
+        await h.say("帮我打开微信，给张三发个消息说我马上到楼下了")
+        await h.backToListening()
+
+        XCTAssertEqual(planner.requests.count, 0, "ordinary daily commands should run immediately on Fast Actor")
+        XCTAssertEqual(h.model.requests.count, 1)
+        XCTAssertEqual(h.metrics.values.last?.outcome, .done)
+    }
 }

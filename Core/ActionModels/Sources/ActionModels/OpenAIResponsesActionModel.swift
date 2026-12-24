@@ -81,7 +81,8 @@ public struct OpenAIResponsesActionModel: ActionModel {
     public init(_ configuration: Configuration, tokenProvider: @escaping @Sendable () async throws -> String) {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.timeoutIntervalForRequest = configuration.timeout
-        sessionConfiguration.timeoutIntervalForResource = configuration.timeout
+        // Allow long reasoning + streaming completion without killing an active stream mid-output.
+        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2.5, 90)
         sessionConfiguration.waitsForConnectivity = false
         sessionConfiguration.httpMaximumConnectionsPerHost = 4
         self.init(configuration, tokenProvider: tokenProvider, session: URLSession(configuration: sessionConfiguration))
@@ -323,6 +324,8 @@ struct OpenAIResponsesReply {
         }
         var actions: [Action] = []
         if incompleteReason == "max_output_tokens" {
+            actions = parser.finish()
+            if !actions.isEmpty, firstAction == nil { firstAction = elapsed }
             guard firstAction != nil else {
                 throw ActionModelError.badReply("the token limit (max_output_tokens) ended the reply before any action")
             }

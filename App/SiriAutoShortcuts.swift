@@ -1,29 +1,30 @@
 import AppIntents
 import Foundation
 
-/// Starts a voice session from Shortcuts or Siri (preserved for backwards compatibility).
-struct StartSessionIntent: AppIntent {
+/// Starts a voice session directly in the background via `AudioRecordingIntent` (no foreground
+/// app launch required). iOS keeps the session alive using Background Audio + Dynamic Island Live Activity.
+struct StartSessionIntent: AudioRecordingIntent {
     static var title: LocalizedStringResource = "启动 Siri Auto"
-    static var description = IntentDescription("开始聆听，让你用语音控制 iPhone。")
-    static var openAppWhenRun: Bool = true
+    static var description = IntentDescription("在后台静默开启语音聆听与灵动岛，无需打开主界面。")
+    static var openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.start()
+        await SessionController.shared.start(listening: true, fromBackground: true)
         return .result()
     }
 }
 
-/// Toggles Siri Auto voice control with one press of the iPhone Action Button.
-/// Opens the app because iOS requires foreground state to start audio capture and Live Activities.
-struct ToggleVoiceSessionIntent: AppIntent {
-    static var title: LocalizedStringResource = "启动 / 停止 Siri Auto 语音控制"
-    static var description = IntentDescription("按一次启动语音操控，再次按下停止当前会话，适合绑定侧边操作按钮。")
-    static var openAppWhenRun: Bool = true
+/// Toggles Siri Auto voice control silently in the background with one press of the iPhone Action Button,
+/// Control Center, Back Tap, or Shortcuts — without ever jumping into the Siri Auto app.
+struct ToggleVoiceSessionIntent: AudioRecordingIntent {
+    static var title: LocalizedStringResource = "后台开关 Siri Auto 语音控制"
+    static var description = IntentDescription("按一次直接在后台开启语音操控（通过灵动岛运行），再次按下静默停止；不跳转打开 App，适合绑定侧边操作按钮。")
+    static var openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.toggleVoiceSession()
+        await SessionController.shared.toggleVoiceSession(fromBackground: true)
         return .result()
     }
 }
@@ -79,7 +80,7 @@ struct StardiveShortcuts: AppShortcutsProvider {
                 "切换 \(.applicationName) 语音控制",
                 "开关 \(.applicationName)",
             ],
-            shortTitle: "语音控制开关",
+            shortTitle: "后台开关语音控制",
             systemImageName: "waveform"
         )
         AppShortcut(
@@ -106,7 +107,7 @@ struct StardiveShortcuts: AppShortcutsProvider {
                 "启动 \(.applicationName)",
                 "打开 \(.applicationName)",
             ],
-            shortTitle: "启动 Siri Auto",
+            shortTitle: "后台启动 Siri Auto",
             systemImageName: "play.circle.fill"
         )
     }

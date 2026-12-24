@@ -487,17 +487,28 @@ final class ActionCatalog {
         defaults.set(providers, forKey: "actionProviders")
     }
 
-    func actionModels(for choice: ActionChoice, apiKey: String, namespace: String = "")
+    func actionModels(for choice: ActionChoice, apiKey: String, namespace: String = "", isPlanner: Bool = false)
         -> (primary: ChatCompletionsActionModel, fallback: ChatCompletionsActionModel?) {
         let profile = reasoningProfile(for: choice)
+        let effort = resolvedEffort(for: choice, namespace: namespace)
+        let timeout = ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner)
+        let maxTokens = ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner)
         let primary = ChatCompletionsActionModel.openRouterModel(
             id: choice.primaryID, apiKey: apiKey, routing: routing,
-            effort: resolvedEffort(for: choice, namespace: namespace),
+            effort: effort,
             providerTag: provider(for: choice, namespace: namespace),
-            reasoningProfile: profile)
+            reasoningProfile: profile,
+            timeout: timeout,
+            maxTokens: maxTokens)
         // A DeepSeek endpoint or reasoning level is not a valid override for Terra.
         guard choice == .automatic else { return (primary, nil) }
-        return (primary, .openRouterModel(id: ActionPreset.terra.rawValue, apiKey: apiKey, routing: routing))
+        return (primary, .openRouterModel(
+            id: ActionPreset.terra.rawValue,
+            apiKey: apiKey,
+            routing: routing,
+            timeout: ActionModelBudgets.timeout(forEffort: nil, isPlanner: isPlanner),
+            maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: nil, isPlanner: isPlanner)
+        ))
     }
 
     func toggleFavorite(_ id: String) {

@@ -65,7 +65,8 @@ public struct ChatCompletionsActionModel: ActionModel {
     public init(_ configuration: Configuration) {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.timeoutIntervalForRequest = configuration.timeout
-        sessionConfiguration.timeoutIntervalForResource = configuration.timeout
+        // Keep idle-gap timeout tight while allowing active reasoning/streaming replies to finish.
+        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2.5, 90)
         sessionConfiguration.waitsForConnectivity = false
         sessionConfiguration.httpMaximumConnectionsPerHost = 4
         self.init(configuration, session: URLSession(configuration: sessionConfiguration))

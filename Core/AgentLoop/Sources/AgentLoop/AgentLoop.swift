@@ -108,6 +108,9 @@ public actor AgentLoop {
     /// Whether the last thing performed was `open`, which returns only once the app is in front
     /// and its first screen is drawn (see `PhoneControl`): there is nothing left to wait out.
     private var lastTouchDrewItsScreen = false
+    /// When the optional Planner model times out or errors before emitting an action, fall back
+    /// to Fast Actor immediately and skip Planner briefly so subsequent steps never stall repeatedly.
+    private var plannerCooldownUntil: Date?
 
     /// How long after an action the screen may still be moving. A turn that starts this soon
     /// after an action nobody waited out (an interrupted batch, a batch that ended in `done`, a
@@ -773,14 +776,35 @@ public actor AgentLoop {
         turn.metrics.modelCalls += 1
         if selected.isPlanner { turn.metrics.plannerModelCalls += 1 }
         if early { turn.metrics.earlyModelCalls += 1 }
+        let actionsBeforeCall = turn.metrics.actions
         let call = ModelCall(model: selected.model, request: request)
         // The request stops when the loop stops reading the reply early, and at the moment the
         // turn is interrupted, even if an action is in flight on the phone just then.
         defer { call.cancel() }
-        return try await withTaskCancellationHandler {
-            try await carryOut(call.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
-        } onCancel: {
-            call.cancel()
+        do {
+            return try await withTaskCancellationHandler {
+                try await carryOut(call.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
+            } onCancel: {
+                call.cancel()
+            }
+        } catch {
+            // Architectural resilience: if the optional Planner timed out or failed BEFORE touching
+            // the phone, never crash the task — cool down Planner for 60s and seamlessly fall back
+            // to the Fast Actor right away.
+            guard selected.isPlanner,
+                  !(error is CancellationError),
+                  !Task.isCancelled,
+                  turn.metrics.actions == actionsBeforeCall else {
+                throw error
+            }
+            plannerCooldownUntil = clock.now().addingTimeInterval(60)
+            let fallbackCall = ModelCall(model: model, request: request)
+            defer { fallbackCall.cancel() }
+            return try await withTaskCancellationHandler {
+                try await carryOut(fallbackCall.events, decidedFrom: observation, askedWhileHearing: early ? assignment.spoken : nil, turn: &turn)
+            } onCancel: {
+                fallbackCall.cancel()
+            }
         }
     }
 
@@ -793,8 +817,12 @@ public actor AgentLoop {
         recoveryHint: String
     ) -> (model: any ActionModel, isPlanner: Bool) {
         guard let plannerModel else { return (model, false) }
-        // Never spend slower Planner latency while the user is still speaking an unfinished sentence.
+        // Never spend slower Planner latency while the user is still speaking an unfinished sentence,
+        // or while Planner is cooling down after a timeout/failure.
         if early { return (model, false) }
+        if let cooldown = plannerCooldownUntil, clock.now() < cooldown {
+            return (model, false)
+        }
 
         // 1) Stuck recovery, verification failure, or script abort/limit takeover -> Planner.
         if turn.needsPlannerModel
@@ -803,21 +831,20 @@ public actor AgentLoop {
             return (plannerModel, true)
         }
 
-        // 2) Cross-page synthesis/comparison after collecting notes -> Planner.
+        // 2) Cross-page synthesis right after a script/batch collected fresh notes -> Planner ONCE
+        // (never sticky across every subsequent routine tap).
         if turn.lastBatchCollectedNotes && assignment.scratchpad.count >= 2 {
             return (plannerModel, true)
         }
-        if assignment.scratchpad.count >= 2 && Self.isSynthesisInstruction(assignment.instruction) {
-            return (plannerModel, true)
-        }
 
-        // 3) First non-early round of a complex multi-step instruction -> Planner.
+        // 3) First non-early round ONLY for genuinely analytical/comparison/batch planning goals
+        // when no plan exists yet. Routine everyday commands start immediately on Fast Actor.
         let nonEarlyCalls = turn.metrics.modelCalls - turn.metrics.earlyModelCalls
-        if nonEarlyCalls == 0 && Self.isComplexPlanningInstruction(assignment.instruction) {
+        if nonEarlyCalls == 0 && assignment.activePlan.isEmpty && Self.isComplexPlanningInstruction(assignment.instruction) {
             return (plannerModel, true)
         }
 
-        // 4) Routine page clicks, scrolling, typing, popup dismissal, and simple commands -> Fast Actor.
+        // 4) Routine page clicks, scrolling, typing, popup dismissal, and everyday commands -> Fast Actor.
         return (model, false)
     }
 
@@ -827,20 +854,11 @@ public actor AgentLoop {
         let lower = text.lowercased()
         let complexKeywords = [
             "对比", "比较", "最便宜", "最划算", "性价比", "筛选", "总结", "汇总", "整理",
-            "找一家", "挑一家", "选一家", "依次", "分别", "然后", "再帮我", "并且", "同时",
-            "接着", "最后", "点外卖", "点一份", "买一份", "规划", "攻略", "批量", "多页",
+            "找一家", "挑一家", "选一家", "依次", "分别", "规划", "攻略", "批量", "多页",
             "compare", "cheapest", "best deal", "summarize", "summary", "collect", "across",
-            " then ", "after that", "and then", "plan ", "multiple", "each ", "all of",
+            "plan ", "multiple", "each ", "all of",
         ]
-        if complexKeywords.contains(where: { lower.contains($0) }) {
-            return true
-        }
-        let hasMultiClauseSeparator = text.contains("，") || text.contains(",") || text.contains("；")
-            || text.contains(";") || text.contains("\n")
-        if hasMultiClauseSeparator && text.count >= 16 {
-            return true
-        }
-        return text.count >= 24
+        return complexKeywords.contains(where: { lower.contains($0) })
     }
 
     private static func isSynthesisInstruction(_ raw: String) -> Bool {

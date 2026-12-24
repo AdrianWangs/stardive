@@ -15,6 +15,7 @@ final class SessionController: ObservableObject {
 
     enum Failure: Error, CustomStringConvertible {
         case microphoneDenied
+        case microphoneNeedsForegroundGrant
         case noModelKey
         case missingKey(String)
         case chatGPTNotSignedIn
@@ -22,6 +23,7 @@ final class SessionController: ObservableObject {
         var description: String {
             switch self {
             case .microphoneDenied: "麦克风权限被拒绝，请在系统设置中允许 Siri Auto 使用麦克风。"
+            case .microphoneNeedsForegroundGrant: "首次使用请先打开 Siri Auto 点击一次“开始说话”授予麦克风权限，之后即可全程后台静默开关。"
             case .noModelKey: "请先在设置中登录 ChatGPT 账号，或添加 OpenRouter / Google Gemini / OpenAI API 密钥后再开始。"
             case .missingKey(let provider): "缺少 \(provider) API 密钥，请在设置中添加或切换其他模型。"
             case .chatGPTNotSignedIn: "尚未登录 ChatGPT 官方账号，请在设置中点击“ChatGPT 官方订阅”完成登录。"
@@ -696,8 +698,12 @@ final class SessionController: ObservableObject {
 
     /// `listening: false` starts a test session: the microphone runs only to keep the app alive
     /// in the background, and nothing it picks up is recognised or sent anywhere.
-    func start(listening: Bool = true) async {
+    /// `fromBackground: true` is used by `AudioRecordingIntent` (Action Button / Shortcuts): it
+    /// starts the Dynamic Island Live Activity and background audio engine immediately before
+    /// network handshakes so iOS keeps the session alive without ever foregrounding the app.
+    func start(listening: Bool = true, fromBackground: Bool = false) async {
         guard canConfigure else { return }
+        let runningInBackground = fromBackground || UIApplication.shared.applicationState == .background
         isStarting = true
         updateIdleTimer()
         defer {
@@ -721,25 +727,49 @@ final class SessionController: ObservableObject {
         requiresManualApproval = false
         sessionUsesSpeech = listening
         mic.setGateMuted(false)
-        log.add("session started")
+        log.add(runningInBackground ? "session started (background)" : "session started")
         phase = .thinking
         label = "启动中"
         heard = ""
         island.alertsOnReply = replyAlertMode.alertsDynamicIsland
         let startup = Task {
-            let model = try makeModel()
-            let plannerModel: (any ActionModel)? = dualModelEnabled
-                ? try makeModel(for: plannerChoice, namespace: "planner")
-                : nil
-            if listening { try prepareSpeech() }
-            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
-            try Task.checkCancellation()
-            if replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
-                _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
-                try Task.checkCancellation()
-            }
+            // 1. In background AudioRecordingIntent mode, start the Live Activity FIRST (Apple
+            //    requires it within ~3s) so iOS never suspends the background process.
             await island.start(.init(phase: .thinking, label: "启动中", heard: ""))
             try Task.checkCancellation()
+
+            // 2. Check microphone permission cleanly (avoid blocking on a foreground-only alert in background).
+            if runningInBackground {
+                switch AVAudioApplication.shared.recordPermission {
+                case .granted:
+                    break
+                case .denied:
+                    throw Failure.microphoneDenied
+                case .undetermined:
+                    throw Failure.microphoneNeedsForegroundGrant
+                @unknown default:
+                    break
+                }
+            } else {
+                guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+                try Task.checkCancellation()
+                if replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
+                    _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
+                    try Task.checkCancellation()
+                }
+            }
+
+            // 3. Prime background audio capture immediately when launched from background so the
+            //    `audio` background mode locks in process liveness while connecting to iCTRL.
+            if runningInBackground {
+                try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
+            }
+
+            let model = try makeModel()
+            let plannerModel: (any ActionModel)? = try makePlannerModel(fallback: model)
+            if listening { try prepareSpeech() }
+            try Task.checkCancellation()
+
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
@@ -771,7 +801,13 @@ final class SessionController: ObservableObject {
             try await startup.value
             if startup.isCancelled { throw CancellationError() }
         } catch {
-            if !startup.isCancelled { problem = describe(error) }
+            if !startup.isCancelled {
+                let message = describe(error)
+                problem = message
+                if runningInBackground {
+                    await ReplyNotifier.shared.postReply("无法启动语音控制：\(message)", sequence: -1, silent: false)
+                }
+            }
             await teardown()
             await island.end()
             label = "待机"
@@ -813,12 +849,13 @@ final class SessionController: ObservableObject {
         await island.end()
     }
 
-    /// Action Button / Shortcuts entry: toggles a full voice session on or off.
-    func toggleVoiceSession() async {
+    /// Action Button / Shortcuts entry: toggles a full voice session on or off (silently in the
+    /// background when invoked via `AudioRecordingIntent`).
+    func toggleVoiceSession(fromBackground: Bool = false) async {
         if isRunning || isStarting {
             await stop()
         } else {
-            await start(listening: true)
+            await start(listening: true, fromBackground: fromBackground)
         }
     }
 
@@ -878,11 +915,10 @@ final class SessionController: ObservableObject {
 
         let startup = Task {
             let model = try makeModel()
-            let plannerModel: (any ActionModel)? = dualModelEnabled
-                ? try makeModel(for: plannerChoice, namespace: "planner")
-                : nil
+            let plannerModel: (any ActionModel)? = try makePlannerModel(fallback: model)
             try Task.checkCancellation()
-            if replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
+            if UIApplication.shared.applicationState == .active,
+               replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
                 _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
                 try Task.checkCancellation()
             }
@@ -1172,10 +1208,25 @@ final class SessionController: ObservableObject {
 
     /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
-        try makeModel(for: actionChoice, namespace: "")
+        try makeModel(for: actionChoice, namespace: "", isPlanner: false)
     }
 
-    private func makeModel(for choice: ActionChoice, namespace: String = "") throws -> any ActionModel {
+    /// Builds the optional Planner ("brain") model with generous reasoning timeout/token budgets
+    /// and automatic `FallbackActionModel` protection back to the Fast Actor if Planner fails.
+    private func makePlannerModel(fallback actorModel: any ActionModel) throws -> (any ActionModel)? {
+        guard dualModelEnabled else { return nil }
+        let actorEffort = actionCatalog.resolvedEffort(for: actionChoice, namespace: "")
+        let plannerEffort = actionCatalog.resolvedEffort(for: plannerChoice, namespace: "planner")
+        let actorProvider = actionCatalog.provider(for: actionChoice, namespace: "")
+        let plannerProvider = actionCatalog.provider(for: plannerChoice, namespace: "planner")
+        if plannerChoice == actionChoice && plannerEffort == actorEffort && plannerProvider == actorProvider {
+            return nil
+        }
+        let rawPlanner = try makeModel(for: plannerChoice, namespace: "planner", isPlanner: true)
+        return FallbackActionModel(primary: rawPlanner, secondary: actorModel, rateLimitWindow: 60)
+    }
+
+    private func makeModel(for choice: ActionChoice, namespace: String = "", isPlanner: Bool = false) throws -> any ActionModel {
         let log = log
         func loggedChat(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
             Task.detached(priority: .utility) { await model.warmUp() }
@@ -1191,45 +1242,54 @@ final class SessionController: ObservableObject {
             guard ChatGPTAuth.isSignedIn else { throw Failure.chatGPTNotSignedIn }
             actionCatalog.reloadChatGPTModels()
             let profile = actionCatalog.reasoningProfile(for: choice)
+            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
             let config = OpenAIResponsesActionModel.Configuration(
                 model: modelID,
                 name: "chatgpt/\(modelID)",
-                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
-                reasoningProfile: profile
+                reasoningEffort: effort,
+                reasoningProfile: profile,
+                maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner),
+                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner)
             )
             let direct = OpenAIResponsesActionModel(config) { try await ChatGPTAuth.shared.validAccessToken() }
             return RetryingActionModel(loggedResponses(direct))
 
         case .openAI(let modelID):
             guard let key = SecretStore.get(.openai) else { throw Failure.missingKey("OpenAI 官方") }
-            let direct = OpenAIResponsesActionModel(
+            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
+            let config = OpenAIResponsesActionModel.Configuration(
                 baseURL: KeyProvider.resolvedOpenAIBaseURL(),
-                apiKey: key,
                 model: modelID,
                 name: "openai/\(modelID)",
-                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
-                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
+                reasoningEffort: effort,
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice),
+                maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner),
+                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner)
             )
+            let direct = OpenAIResponsesActionModel(config) { key }
             return RetryingActionModel(loggedResponses(direct))
 
         case .gemini(let modelID):
             guard let key = SecretStore.get(.gemini) else { throw Failure.missingKey("Google Gemini 官方") }
+            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
             let direct = ChatCompletionsActionModel.geminiModel(
                 id: modelID,
                 apiKey: key,
-                effort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
-                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
+                effort: effort,
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice),
+                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner),
+                maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner)
             )
             return RetryingActionModel(loggedChat(direct))
 
         case .model:
             guard let openRouter = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
-            let models = actionCatalog.actionModels(for: choice, apiKey: openRouter, namespace: namespace)
+            let models = actionCatalog.actionModels(for: choice, apiKey: openRouter, namespace: namespace, isPlanner: isPlanner)
             return RetryingActionModel(loggedChat(models.primary))
 
         case .automatic:
             if let openRouter = SecretStore.get(.openrouter) {
-                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter, namespace: namespace)
+                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter, namespace: namespace, isPlanner: isPlanner)
                 let primary = RetryingActionModel(loggedChat(models.primary))
                 if let fallback = models.fallback {
                     return FallbackActionModel(primary: primary, secondary: loggedChat(fallback))
@@ -1242,21 +1302,27 @@ final class SessionController: ObservableObject {
                 let primaryID = cached.first?.id ?? OpenAIActionPreset.gpt61Terra.rawValue
                 let fallbackID = cached.dropFirst().first?.id ?? OpenAIActionPreset.gpt6Luna.rawValue
                 let primaryProfile = actionCatalog.reasoningProfile(for: .chatGPT(primaryID))
+                let primaryEffort = primaryProfile.recommendedFastEffort
                 let primaryModel = OpenAIResponsesActionModel(.init(
                     model: primaryID,
                     name: "chatgpt/\(primaryID)",
-                    reasoningEffort: primaryProfile.recommendedFastEffort,
-                    reasoningProfile: primaryProfile
+                    reasoningEffort: primaryEffort,
+                    reasoningProfile: primaryProfile,
+                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner),
+                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner)
                 )) {
                     try await ChatGPTAuth.shared.validAccessToken()
                 }
                 if fallbackID != primaryID {
                     let fallbackProfile = actionCatalog.reasoningProfile(for: .chatGPT(fallbackID))
+                    let fallbackEffort = fallbackProfile.recommendedFastEffort
                     let fallbackModel = OpenAIResponsesActionModel(.init(
                         model: fallbackID,
                         name: "chatgpt/\(fallbackID)",
-                        reasoningEffort: fallbackProfile.recommendedFastEffort,
-                        reasoningProfile: fallbackProfile
+                        reasoningEffort: fallbackEffort,
+                        reasoningProfile: fallbackProfile,
+                        maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner),
+                        timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner)
                     )) {
                         try await ChatGPTAuth.shared.validAccessToken()
                     }
@@ -1269,33 +1335,43 @@ final class SessionController: ObservableObject {
             }
             if let openAIKey = SecretStore.get(.openai) {
                 let baseURL = KeyProvider.resolvedOpenAIBaseURL()
-                let primaryModel = OpenAIResponsesActionModel(
+                let primaryEffort = OpenAIActionPreset.gpt61Terra.defaultReasoningEffort
+                let fallbackEffort = OpenAIActionPreset.gpt6Luna.defaultReasoningEffort
+                let primaryModel = OpenAIResponsesActionModel(.init(
                     baseURL: baseURL,
-                    apiKey: openAIKey,
                     model: OpenAIActionPreset.gpt61Terra.rawValue,
-                    reasoningEffort: OpenAIActionPreset.gpt61Terra.defaultReasoningEffort
-                )
-                let fallbackModel = OpenAIResponsesActionModel(
+                    reasoningEffort: primaryEffort,
+                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner),
+                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner)
+                )) { openAIKey }
+                let fallbackModel = OpenAIResponsesActionModel(.init(
                     baseURL: baseURL,
-                    apiKey: openAIKey,
                     model: OpenAIActionPreset.gpt6Luna.rawValue,
-                    reasoningEffort: OpenAIActionPreset.gpt6Luna.defaultReasoningEffort
-                )
+                    reasoningEffort: fallbackEffort,
+                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner),
+                    timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner)
+                )) { openAIKey }
                 return FallbackActionModel(
                     primary: RetryingActionModel(loggedResponses(primaryModel)),
                     secondary: loggedResponses(fallbackModel)
                 )
             }
             if let geminiKey = SecretStore.get(.gemini) {
+                let primaryEffort = GeminiActionPreset.gemini38Flash.defaultReasoningEffort
+                let fallbackEffort = GeminiActionPreset.gemini35FlashLite.defaultReasoningEffort
                 let primary = ChatCompletionsActionModel.geminiModel(
                     id: GeminiActionPreset.gemini38Flash.rawValue,
                     apiKey: geminiKey,
-                    effort: GeminiActionPreset.gemini38Flash.defaultReasoningEffort
+                    effort: primaryEffort,
+                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner),
+                    maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner)
                 )
                 let fallback = ChatCompletionsActionModel.geminiModel(
                     id: GeminiActionPreset.gemini35FlashLite.rawValue,
                     apiKey: geminiKey,
-                    effort: GeminiActionPreset.gemini35FlashLite.defaultReasoningEffort
+                    effort: fallbackEffort,
+                    timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner),
+                    maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner)
                 )
                 return FallbackActionModel(
                     primary: RetryingActionModel(loggedChat(primary)),

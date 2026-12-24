@@ -333,7 +333,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("系统设置 → 操作按钮 → 快捷指令 → Siri Auto", systemImage: "button.vertical.left.press")
                             .font(.subheadline.weight(.medium))
-                        Text("支持一键绑定「启动/停止语音控制」「弹出系统文字框发指令」和「静音/恢复麦克风」。")
+                        Text("绑定「后台开关 Siri Auto 语音控制」后，在任意 App 或锁屏按下侧边键即可直接在后台开启/关闭语音聆听与灵动岛，无需跳回主界面；也可绑定「发送文字指令」或「静音/恢复麦克风」。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
