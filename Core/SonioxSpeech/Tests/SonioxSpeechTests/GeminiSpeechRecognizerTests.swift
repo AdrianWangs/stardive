@@ -80,10 +80,21 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         let realtimeInputConfig = try XCTUnwrap(setup["realtimeInputConfig"] as? [String: Any])
         let aad = try XCTUnwrap(realtimeInputConfig["automaticActivityDetection"] as? [String: Any])
         XCTAssertEqual(aad["disabled"] as? Bool, false)
-        XCTAssertEqual(aad["startOfSpeechSensitivity"] as? String, "START_SENSITIVITY_LOW")
+        XCTAssertEqual(aad["startOfSpeechSensitivity"] as? String, "START_SENSITIVITY_HIGH")
         XCTAssertEqual(aad["endOfSpeechSensitivity"] as? String, "END_SENSITIVITY_HIGH")
-        XCTAssertEqual(aad["prefixPaddingMs"] as? Int, 120)
-        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 500)
+        XCTAssertEqual(aad["prefixPaddingMs"] as? Int, 240)
+        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 380)
+
+        // Verify audio streaming uses modern `realtimeInput.audio` (not deprecated `mediaChunks`).
+        recognizer.append(pcm16: Data([0x01, 0x02, 0x03, 0x04]))
+        try await Task.sleep(for: .milliseconds(30))
+        let audioFrame = socket.sent.dropFirst().compactMap { msg -> String? in
+            if case .text(let s) = msg { return s }
+            return nil
+        }.first
+        XCTAssertNotNil(audioFrame)
+        XCTAssertTrue(audioFrame?.contains(#""audio":{"mimeType":"audio/pcm;rate=16000""#) == true)
+        XCTAssertFalse(audioFrame?.contains("mediaChunks") == true)
 
         let collected = Task { () -> [SpeechEvent] in
             var out: [SpeechEvent] = []
@@ -153,6 +164,35 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         await recognizer.stop()
 
         XCTAssertEqual(events, [.partial("返回桌面"), .utterance("返回桌面")])
+    }
+
+    func testGeminiLiveLanguageCodesAndCustomVocabulary() throws {
+        let transcribeLive = GeminiSpeechRecognizer(
+            apiKey: "AIzaTestKey",
+            model: .transcribeLive,
+            languageCodes: ["cmn-Hans-CN", "en-US"],
+            customVocabulary: ["微信", "美团外卖"]
+        )
+        let setupText = try transcribeLive.setupJSON()
+        let setupJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(setupText.utf8)) as? [String: Any])
+        let setup = try XCTUnwrap(setupJSON["setup"] as? [String: Any])
+        let transcription = try XCTUnwrap(setup["inputAudioTranscription"] as? [String: Any])
+        XCTAssertEqual(transcription["languageCodes"] as? [String], ["cmn-Hans-CN", "en-US"])
+        XCTAssertEqual(transcription["customVocabulary"] as? [String], ["微信", "美团外卖"])
+
+        // `gemini-live-1` keeps languageCodes and omits customVocabulary to preserve strict schema compatibility.
+        let live1 = GeminiSpeechRecognizer(
+            apiKey: "AIzaTestKey",
+            model: .live1,
+            languageCodes: ["cmn-Hans-CN"],
+            customVocabulary: ["微信"]
+        )
+        let live1SetupText = try live1.setupJSON()
+        let live1JSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(live1SetupText.utf8)) as? [String: Any])
+        let live1Setup = try XCTUnwrap(live1JSON["setup"] as? [String: Any])
+        let live1Transcription = try XCTUnwrap(live1Setup["inputAudioTranscription"] as? [String: Any])
+        XCTAssertEqual(live1Transcription["languageCodes"] as? [String], ["cmn-Hans-CN"])
+        XCTAssertNil(live1Transcription["customVocabulary"])
     }
 
     func testGeminiRESTRequestUsesGoogleAPIKeyHeaderAndInlineWav() throws {

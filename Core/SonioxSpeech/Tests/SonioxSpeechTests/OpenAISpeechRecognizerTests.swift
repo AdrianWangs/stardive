@@ -142,6 +142,49 @@ final class OpenAISpeechRecognizerTests: XCTestCase {
         XCTAssertEqual(turnDetection["silence_duration_ms"] as? Int, 400)
     }
 
+    func testLanguageAndPromptIncludedOnSupportedModelsAndOmittedOnGptLiveTranscribe() async throws {
+        let gpt4oLive = OpenAISpeechRecognizer(
+            apiKey: "sk-openai-test",
+            model: .gpt4oLive,
+            language: "zh",
+            prompt: "常见词：微信、美团外卖"
+        )
+        let updateText = try await gpt4oLive.sessionUpdateJSON()
+        let update = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(updateText.utf8)) as? [String: Any])
+        let sessionObj = try XCTUnwrap(update["session"] as? [String: Any])
+        let audioObj = try XCTUnwrap(sessionObj["audio"] as? [String: Any])
+        let inputObj = try XCTUnwrap(audioObj["input"] as? [String: Any])
+        let transcription = try XCTUnwrap(inputObj["transcription"] as? [String: Any])
+        XCTAssertEqual(transcription["language"] as? String, "zh")
+        XCTAssertEqual(transcription["prompt"] as? String, "常见词：微信、美团外卖")
+
+        let liveTranscribe = OpenAISpeechRecognizer(
+            apiKey: "sk-openai-test",
+            model: .gptLiveTranscribe,
+            language: "zh",
+            prompt: "常见词：微信"
+        )
+        let liveText = try await liveTranscribe.sessionUpdateJSON()
+        let liveJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(liveText.utf8)) as? [String: Any])
+        let liveSession = try XCTUnwrap(liveJSON["session"] as? [String: Any])
+        let liveAudio = try XCTUnwrap(liveSession["audio"] as? [String: Any])
+        let liveInput = try XCTUnwrap(liveAudio["input"] as? [String: Any])
+        let liveTrans = try XCTUnwrap(liveInput["transcription"] as? [String: Any])
+        XCTAssertEqual(liveTrans["language"] as? String, "zh")
+        XCTAssertNil(liveTrans["prompt"])
+
+        let rest = OpenAISpeechRecognizer(
+            apiKey: "sk-openai-test",
+            model: .gptTranscribe,
+            language: "zh",
+            prompt: "常见词：美团外卖"
+        )
+        let req = await rest.transcriptionRequest(wav: Data("RIFF".utf8), boundary: "B")
+        let body = String(decoding: try XCTUnwrap(req.httpBody), as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"language\"\r\n\r\nzh"))
+        XCTAssertTrue(body.contains("name=\"prompt\"\r\n\r\n常见词：美团外卖"))
+    }
+
     func testMultipartTranscriptionRequestContainsModelAndWavFile() async throws {
         let recognizer = OpenAISpeechRecognizer(apiKey: "sk-openai-test", model: .gptTranscribe)
         let wav = Data("RIFFtestWAVE".utf8)

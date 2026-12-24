@@ -85,6 +85,7 @@ struct ContentView: View {
         }
         .onChange(of: session.actionChoice) { session.settingsDidChange() }
         .onChange(of: session.voiceChoice) { session.settingsDidChange() }
+        .onChange(of: session.speechLanguage) { session.settingsDidChange() }
     }
 
     // MARK: - Header
@@ -194,6 +195,12 @@ struct ContentView: View {
                 .frame(width: 0.5, height: 20)
 
             Menu {
+                Picker("识别语言：\(session.speechLanguage.shortTitle)", selection: $session.speechLanguage) {
+                    ForEach(SpeechLanguage.allCases) { language in
+                        Text(language.title).tag(language)
+                    }
+                }
+                Divider()
                 Picker("语音输入", selection: $session.voiceChoice) {
                     VoiceChoiceMenuOptions()
                 }

@@ -26,8 +26,7 @@ final class SpeechPipeline {
     /// Seconds without a transcript change that end an utterance.
     var endpointSilence: TimeInterval = 0.5
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale.autoupdatingCurrent)
-        ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let recognizer: SFSpeechRecognizer?
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
@@ -39,6 +38,16 @@ final class SpeechPipeline {
     private(set) var onDevice = false
     private(set) var restarts = 0
     private(set) var lastError = ""
+
+    init(localeIdentifier: String? = nil) {
+        if let localeIdentifier, !localeIdentifier.isEmpty,
+           let preferred = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) {
+            self.recognizer = preferred
+        } else {
+            self.recognizer = SFSpeechRecognizer(locale: Locale.autoupdatingCurrent)
+                ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        }
+    }
 
     static func requestPermissions() async throws {
         try await ensurePermissions(allowPrompt: true)

@@ -77,6 +77,7 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
     private let model: Model
     private let baseURL: URL
     private let language: String?
+    private let prompt: String?
     private let noiseReduction: NoiseReduction?
     private let turnDetection: TurnDetection
     private let makeSocket: @Sendable (URLRequest) -> any SonioxSocket
@@ -92,6 +93,7 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         model: Model,
         baseURL: URL = URL(string: "https://api.openai.com/v1")!,
         language: String? = nil,
+        prompt: String? = nil,
         noiseReduction: NoiseReduction? = .nearField,
         turnDetection: TurnDetection = .semantic(eagerness: .auto)
     ) {
@@ -100,6 +102,7 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
             model: model,
             baseURL: baseURL,
             language: language,
+            prompt: prompt,
             noiseReduction: noiseReduction,
             turnDetection: turnDetection,
             session: URLSession(configuration: .ephemeral),
@@ -112,6 +115,7 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         model: Model,
         baseURL: URL = URL(string: "https://api.openai.com/v1")!,
         language: String? = nil,
+        prompt: String? = nil,
         noiseReduction: NoiseReduction? = .nearField,
         turnDetection: TurnDetection = .semantic(eagerness: .auto),
         session: URLSession,
@@ -121,6 +125,7 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         self.model = model
         self.baseURL = baseURL
         self.language = language
+        self.prompt = prompt
         self.noiseReduction = noiseReduction
         self.turnDetection = turnDetection
         self.session = session
@@ -237,6 +242,9 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         if let language, !language.isEmpty {
             transcription["language"] = language
         }
+        if model.usesServerVAD, let prompt, !prompt.isEmpty {
+            transcription["prompt"] = prompt
+        }
         var inputConfig: [String: Any] = [
             "format": ["type": "audio/pcm", "rate": 24_000],
             "transcription": transcription,
@@ -352,6 +360,9 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         appendField("response_format", value: "json")
         if let language, !language.isEmpty {
             appendField("language", value: language)
+        }
+        if let prompt, !prompt.isEmpty {
+            appendField("prompt", value: prompt)
         }
         body.append(Data("--\(boundary)\r\n".utf8))
         body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\n".utf8))

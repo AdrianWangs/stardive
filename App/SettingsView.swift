@@ -47,10 +47,19 @@ struct SettingsView: View {
                         Label("语音输入", systemImage: "waveform")
                     }
                     .accessibilityIdentifier("settings-voice-model")
+
+                    Picker(selection: $session.speechLanguage) {
+                        ForEach(SpeechLanguage.allCases) { language in
+                            Text(language.title).tag(language)
+                        }
+                    } label: {
+                        Label("识别语言", systemImage: "globe")
+                    }
+                    .accessibilityIdentifier("settings-speech-language")
                 } header: {
                     Text("模型配置")
                 } footer: {
-                    Text("点击行可切换服务商、具体模型与推理深度；单模型全程直跑，速度与上下文更连贯。")
+                    Text("单模型全程直跑，上下文更连贯；锁定「中文优先」会自动为 Gemini / OpenAI / Apple / Soniox 注入中文语言代码与国内常用 App 热词，显著提升识别准确率与响应速度。")
                 }
 
                 Section {

@@ -201,10 +201,117 @@ enum VoiceChoice: Hashable, RawRepresentable {
         case .openAI(.gpt4oMini): "GPT-4o Mini Transcribe（官方）"
         case .openAI(.gpt4o): "GPT-4o Transcribe（官方）"
         case .openAI(.whisper1): "Whisper 1（官方）"
-        case .gemini(.transcribeLive): "Gemini Transcribe Live（官方实时）"
-        case .gemini(.live1): "Gemini Live 1（官方实时）"
+        case .gemini(.transcribeLive): "Gemini Transcribe Live（官方实时 · 推荐）"
+        case .gemini(.live1): "Gemini Live 1（对话模型转写）"
         case .gemini(.transcribe1): "Gemini Transcribe 1（官方）"
         case .gemini(.flashLiteAudio): "Gemini 3.5 Flash-Lite 语音（免费档）"
         }
     }
+}
+
+/// User-selected primary speech recognition language, mapped cleanly to each provider's native
+/// language codes plus optional Chinese iPhone command vocabulary biasing.
+enum SpeechLanguage: String, CaseIterable, Identifiable, Sendable {
+    case chineseEnglish = "zh-en"
+    case chineseSimplified = "zh-Hans"
+    case cantonese = "yue"
+    case english = "en"
+    case automatic = "auto"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chineseEnglish: "中文优先（支持中英混说，推荐）"
+        case .chineseSimplified: "仅简体中文（普通话）"
+        case .cantonese: "粤语（广东话）"
+        case .english: "English（英语）"
+        case .automatic: "自动检测多语言"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .chineseEnglish: "中英混说"
+        case .chineseSimplified: "简体中文"
+        case .cantonese: "粤语"
+        case .english: "English"
+        case .automatic: "自动语言"
+        }
+    }
+
+    var geminiLanguageCodes: [String] {
+        switch self {
+        case .chineseEnglish: ["cmn-Hans-CN", "en-US"]
+        case .chineseSimplified: ["cmn-Hans-CN"]
+        case .cantonese: ["yue-Hant-HK", "cmn-Hans-CN"]
+        case .english: ["en-US"]
+        case .automatic: []
+        }
+    }
+
+    /// Strictly valid ISO-639-1 code for OpenAI Realtime / Transcriptions API.
+    var openAILanguageCode: String? {
+        switch self {
+        case .chineseEnglish, .chineseSimplified, .cantonese: "zh"
+        case .english: "en"
+        case .automatic: nil
+        }
+    }
+
+    var openRouterLanguageCode: String? {
+        switch self {
+        case .chineseEnglish, .chineseSimplified: "zh"
+        case .cantonese: "yue"
+        case .english: "en"
+        case .automatic: nil
+        }
+    }
+
+    var appleLocaleIdentifier: String? {
+        switch self {
+        case .chineseEnglish, .chineseSimplified: "zh-CN"
+        case .cantonese: "yue-CN"
+        case .english: "en-US"
+        case .automatic: nil
+        }
+    }
+
+    func sonioxLanguageHints(devicePreferred: [String]) -> [String] {
+        switch self {
+        case .chineseEnglish: ["zh", "en"]
+        case .chineseSimplified: ["zh"]
+        case .cantonese: ["yue", "zh", "en"]
+        case .english: ["en"]
+        case .automatic: devicePreferred
+        }
+    }
+
+    var geminiCustomVocabulary: [String] {
+        switch self {
+        case .chineseEnglish, .chineseSimplified, .cantonese:
+            Self.defaultChineseHotwords
+        case .english, .automatic:
+            []
+        }
+    }
+
+    var openAIPrompt: String? {
+        switch self {
+        case .chineseEnglish, .chineseSimplified:
+            "简体中文手机语音操控指令，常见词汇：微信、美团、美团外卖、饿了么、支付宝、淘宝、小红书、抖音、高德地图、滴滴出行、京东、拼多多、瑞幸咖啡、Safari、设置、去结算、加入购物车、立即购买、搜索、返回桌面。"
+        case .cantonese:
+            "粤语与中文手机语音操控指令，常见词汇：微信、美团外卖、支付宝、淘宝、小红书、抖音、高德地图、去结算、搜索。"
+        case .english, .automatic:
+            nil
+        }
+    }
+
+    private static let defaultChineseHotwords: [String] = [
+        "微信", "美团", "美团外卖", "饿了么", "支付宝", "淘宝", "小红书", "抖音",
+        "高德地图", "滴滴出行", "京东", "拼多多", "大众点评", "瑞幸咖啡", "携程",
+        "哔哩哔哩", "Safari", "设置", "备忘录", "相册", "日历", "天气",
+        "去结算", "加入购物车", "立即购买", "搜索", "返回桌面", "向下滑", "向上滑",
+        "发送", "取消", "停止",
+    ]
 }

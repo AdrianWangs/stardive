@@ -48,6 +48,7 @@ final class SessionController: ObservableObject {
         static let riskConfirmationMode = "riskConfirmationMode"
         static let ttsMode = "ttsMode"
         static let ttsRatePreset = "ttsRatePreset"
+        static let speechLanguage = "speechLanguage"
     }
 
     enum RiskConfirmationPreference: String, CaseIterable, Identifiable, Sendable {
@@ -482,6 +483,18 @@ final class SessionController: ObservableObject {
         defaults.set(preset.rawValue, forKey: PreferenceKey.ttsRatePreset)
     }
 
+    static func loadSpeechLanguage(from defaults: UserDefaults = .standard) -> SpeechLanguage {
+        guard let raw = defaults.string(forKey: PreferenceKey.speechLanguage),
+              let language = SpeechLanguage(rawValue: raw) else {
+            return .chineseEnglish
+        }
+        return language
+    }
+
+    static func saveSpeechLanguage(_ language: SpeechLanguage, to defaults: UserDefaults = .standard) {
+        defaults.set(language.rawValue, forKey: PreferenceKey.speechLanguage)
+    }
+
     static func makeLoopConfig(
         parallelListening: Bool,
         earlyStartWhileSpeaking: Bool,
@@ -541,6 +554,9 @@ final class SessionController: ObservableObject {
     }
     @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
+    }
+    @Published var speechLanguage = SessionController.loadSpeechLanguage() {
+        didSet { SessionController.saveSpeechLanguage(speechLanguage) }
     }
     @Published var speechDuringTaskMode = SessionController.loadSpeechDuringTaskMode() {
         didSet {
@@ -1513,7 +1529,8 @@ final class SessionController: ObservableObject {
         switch voiceChoice {
         case .automatic, .soniox:
             if let key = SecretStore.get(.soniox) {
-                recognizer = SonioxSpeechRecognizer(apiKey: key, languageHints: Self.preferredSpeechLanguages())
+                let hints = speechLanguage.sonioxLanguageHints(devicePreferred: Self.preferredSpeechLanguages())
+                recognizer = SonioxSpeechRecognizer(apiKey: key, languageHints: hints)
                 speechName = "soniox"
             } else if voiceChoice == .soniox {
                 throw Failure.missingKey("Soniox")
@@ -1524,19 +1541,30 @@ final class SessionController: ObservableObject {
             speechName = "apple"
         case .openRouter(let model):
             guard let key = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
-            recognizer = OpenRouterSpeechRecognizer(apiKey: key, model: model)
+            recognizer = OpenRouterSpeechRecognizer(
+                apiKey: key,
+                model: model,
+                languageCode: speechLanguage.openRouterLanguageCode
+            )
             speechName = model.rawValue
         case .openAI(let model):
             guard let key = SecretStore.get(.openai) else { throw Failure.missingKey("OpenAI 官方") }
             recognizer = OpenAISpeechRecognizer(
                 apiKey: key,
                 model: model,
-                baseURL: KeyProvider.resolvedOpenAIBaseURL()
+                baseURL: KeyProvider.resolvedOpenAIBaseURL(),
+                language: speechLanguage.openAILanguageCode,
+                prompt: speechLanguage.openAIPrompt
             )
             speechName = "openai/\(model.rawValue)"
         case .gemini(let model):
             guard let key = SecretStore.get(.gemini) else { throw Failure.missingKey("Google Gemini 官方") }
-            recognizer = GeminiSpeechRecognizer(apiKey: key, model: model)
+            recognizer = GeminiSpeechRecognizer(
+                apiKey: key,
+                model: model,
+                languageCodes: speechLanguage.geminiLanguageCodes,
+                customVocabulary: speechLanguage.geminiCustomVocabulary
+            )
             speechName = "gemini/\(model.rawValue)"
         }
     }
@@ -1555,7 +1583,7 @@ final class SessionController: ObservableObject {
         guard let recognizer else {
             try await SpeechPipeline.ensurePermissions(allowPrompt: allowPermissionPrompt)
             try Task.checkCancellation()
-            let appleSpeech = SpeechPipeline()
+            let appleSpeech = SpeechPipeline(localeIdentifier: speechLanguage.appleLocaleIdentifier)
             self.appleSpeech = appleSpeech
             appleSpeech.onPartial = { [weak self, weak appleSpeech] text in
                 Task { @MainActor in
@@ -1968,6 +1996,7 @@ final class SessionController: ObservableObject {
             "audio_level": audio.level,
             "model": modelName,
             "speech": speechName,
+            "speech_language": speechLanguage.rawValue,
             "speech_during_task_mode": speechDuringTaskMode.rawValue,
             "step_limit": stepLimit.rawValue,
             "vision_policy": visionPolicy.rawValue,

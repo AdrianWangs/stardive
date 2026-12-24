@@ -39,10 +39,10 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         public var silenceDurationMs: Int
 
         public init(
-            startOfSpeechSensitivity: StartSensitivity = .low,
+            startOfSpeechSensitivity: StartSensitivity = .high,
             endOfSpeechSensitivity: EndSensitivity = .high,
-            prefixPaddingMs: Int = 120,
-            silenceDurationMs: Int = 500
+            prefixPaddingMs: Int = 240,
+            silenceDurationMs: Int = 380
         ) {
             self.startOfSpeechSensitivity = startOfSpeechSensitivity
             self.endOfSpeechSensitivity = endOfSpeechSensitivity
@@ -87,6 +87,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
     private let apiKey: String
     private let model: Model
     private let languageCodes: [String]
+    private let customVocabulary: [String]
     private let activityDetection: ActivityDetectionConfig
     private let flushDelay: Duration
     private let makeSocket: @Sendable (URLRequest) -> any SonioxSocket
@@ -103,14 +104,16 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         apiKey: String,
         model: Model,
         languageCodes: [String] = [],
+        customVocabulary: [String] = [],
         activityDetection: ActivityDetectionConfig = .default
     ) {
         self.init(
             apiKey: apiKey,
             model: model,
             languageCodes: languageCodes,
+            customVocabulary: customVocabulary,
             activityDetection: activityDetection,
-            flushDelay: .milliseconds(650),
+            flushDelay: .milliseconds(320),
             session: URLSession(configuration: .ephemeral),
             makeSocket: { URLSessionSonioxSocket(request: $0) }
         )
@@ -120,14 +123,16 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         apiKey: String,
         model: Model,
         languageCodes: [String] = [],
+        customVocabulary: [String] = [],
         activityDetection: ActivityDetectionConfig = .default,
-        flushDelay: Duration = .milliseconds(650),
+        flushDelay: Duration = .milliseconds(320),
         session: URLSession,
         makeSocket: @escaping @Sendable (URLRequest) -> any SonioxSocket
     ) {
         self.apiKey = apiKey
         self.model = model
         self.languageCodes = languageCodes
+        self.customVocabulary = customVocabulary
         self.activityDetection = activityDetection
         self.flushDelay = flushDelay
         self.session = session
@@ -160,7 +165,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
             workers.append(Task { [audio] in
                 for await chunk in audio {
                     guard !Task.isCancelled else { return }
-                    let msg = #"{"realtimeInput":{"mediaChunks":[{"mimeType":"audio/pcm;rate=16000","data":"\#(chunk.base64EncodedString())"}]}}"#
+                    let msg = #"{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":"\#(chunk.base64EncodedString())"}}}"#
                     socket.send(.text(msg))
                 }
             })
@@ -233,9 +238,16 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
 
     nonisolated func setupJSON() throws -> String {
         var generationConfig: [String: Any] = ["responseModalities": ["TEXT"]]
+        var transcriptionConfig: [String: Any] = [:]
+        if !languageCodes.isEmpty {
+            transcriptionConfig["languageCodes"] = languageCodes
+        }
+        if model == .transcribeLive && !customVocabulary.isEmpty {
+            transcriptionConfig["customVocabulary"] = customVocabulary
+        }
         var setup: [String: Any] = [
             "model": "models/\(model.apiModelID)",
-            "inputAudioTranscription": languageCodes.isEmpty ? [:] : ["languageCodes": languageCodes],
+            "inputAudioTranscription": transcriptionConfig,
             "realtimeInputConfig": [
                 "automaticActivityDetection": [
                     "disabled": false,
@@ -249,8 +261,12 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         if model == .live1 {
             // Minimize assistant output cost while using inputAudioTranscription for speech-to-text.
             generationConfig["maxOutputTokens"] = 1
+            var instruction = "Transcription only. Do not reply."
+            if !languageCodes.isEmpty {
+                instruction += " Primary language: \(languageCodes.joined(separator: ", "))."
+            }
             setup["systemInstruction"] = [
-                "parts": [["text": "Transcription only. Do not reply."]]
+                "parts": [["text": instruction]]
             ]
         }
         setup["generationConfig"] = generationConfig
@@ -362,11 +378,15 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var instruction = "Transcribe the spoken command verbatim. Output only the transcript text, with no commentary or quotes."
+        if !languageCodes.isEmpty {
+            instruction += " (Language hint: \(languageCodes.joined(separator: ", ")))"
+        }
         let body: [String: Any] = [
             "contents": [[
                 "role": "user",
                 "parts": [
-                    ["text": "Transcribe the spoken command verbatim. Output only the transcript text, with no commentary or quotes."],
+                    ["text": instruction],
                     ["inlineData": ["mimeType": "audio/wav", "data": wav.base64EncodedString()]],
                 ],
             ]],

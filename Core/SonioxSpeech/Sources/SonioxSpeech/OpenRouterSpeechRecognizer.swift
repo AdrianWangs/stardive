@@ -43,6 +43,7 @@ public actor OpenRouterSpeechRecognizer: SpeechRecognizing {
     private let audio: AsyncStream<Data>
     private let apiKey: String
     private let model: Model
+    private let languageCode: String?
     private let makeSocket: @Sendable (URLRequest) -> any SonioxSocket
     private let session: URLSession
     private var socket: (any SonioxSocket)?
@@ -50,15 +51,17 @@ public actor OpenRouterSpeechRecognizer: SpeechRecognizing {
     private var started = false
     private var stopped = false
 
-    public init(apiKey: String, model: Model) {
-        self.init(apiKey: apiKey, model: model, session: URLSession(configuration: .ephemeral),
+    public init(apiKey: String, model: Model, languageCode: String? = nil) {
+        self.init(apiKey: apiKey, model: model, languageCode: languageCode,
+                  session: URLSession(configuration: .ephemeral),
                   makeSocket: { URLSessionSonioxSocket(request: $0) })
     }
 
-    init(apiKey: String, model: Model, session: URLSession,
+    init(apiKey: String, model: Model, languageCode: String? = nil, session: URLSession,
          makeSocket: @escaping @Sendable (URLRequest) -> any SonioxSocket) {
         self.apiKey = apiKey
         self.model = model
+        self.languageCode = languageCode
         self.session = session
         self.makeSocket = makeSocket
         (events, output) = AsyncStream.makeStream()
@@ -134,12 +137,16 @@ public actor OpenRouterSpeechRecognizer: SpeechRecognizing {
 
     private func liveRequest() -> URLRequest {
         var url = URLComponents(string: "wss://openrouter.ai/api/alpha/realtime")!
-        url.queryItems = [
+        var queryItems: [URLQueryItem] = [
             .init(name: "model", value: model.rawValue),
             .init(name: "audio_format", value: "pcm_16000"),
             .init(name: "commit_strategy", value: "vad"),
             .init(name: "vad_silence_threshold_secs", value: "0.5"),
         ]
+        if let languageCode, !languageCode.isEmpty {
+            queryItems.append(.init(name: "language_code", value: languageCode))
+        }
+        url.queryItems = queryItems
         var request = URLRequest(url: url.url!, timeoutInterval: 10)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         return request

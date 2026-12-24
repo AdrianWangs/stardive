@@ -465,6 +465,19 @@ final class SessionSettingsTests: XCTestCase {
         XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .onDemand)
         SessionController.saveVisionPolicy(.textOnly, to: defaults)
         XCTAssertEqual(SessionController.loadVisionPolicy(from: defaults), .textOnly)
+
+        XCTAssertEqual(SessionController.loadSpeechLanguage(from: defaults), .chineseEnglish)
+        XCTAssertEqual(SpeechLanguage.chineseEnglish.geminiLanguageCodes, ["cmn-Hans-CN", "en-US"])
+        XCTAssertEqual(SpeechLanguage.chineseEnglish.openAILanguageCode, "zh")
+        XCTAssertEqual(SpeechLanguage.chineseEnglish.appleLocaleIdentifier, "zh-CN")
+        XCTAssertFalse(SpeechLanguage.chineseEnglish.geminiCustomVocabulary.isEmpty)
+        XCTAssertNotNil(SpeechLanguage.chineseEnglish.openAIPrompt)
+
+        SessionController.saveSpeechLanguage(.cantonese, to: defaults)
+        XCTAssertEqual(SessionController.loadSpeechLanguage(from: defaults), .cantonese)
+        XCTAssertEqual(SpeechLanguage.cantonese.geminiLanguageCodes, ["yue-Hant-HK", "cmn-Hans-CN"])
+        XCTAssertEqual(SpeechLanguage.automatic.geminiLanguageCodes, [])
+        XCTAssertNil(SpeechLanguage.automatic.openAILanguageCode)
     }
 
     @MainActor
