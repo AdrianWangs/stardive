@@ -59,13 +59,39 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
     static let shared = ReplyNotifier()
     static let replyThreadIdentifier = "stardive-ai-reply"
     static let replyIdentifierPrefix = "stardive.reply."
+    static let needHelpCategoryIdentifier = "stardive.category.needHelp"
+    static let resumeHelpActionIdentifier = "stardive.action.resumeHelp"
+    static let stopSessionActionIdentifier = "stardive.action.stopSession"
+    static let needHelpNotificationIdentifier = "stardive.needHelp.active"
 
     private var delegateInstalled = false
 
     func installDelegate() {
         guard !delegateInstalled else { return }
         delegateInstalled = true
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        registerCategories(on: center)
+    }
+
+    private func registerCategories(on center: UNUserNotificationCenter) {
+        let resumeAction = UNNotificationAction(
+            identifier: Self.resumeHelpActionIdentifier,
+            title: "继续执行",
+            options: []
+        )
+        let stopAction = UNNotificationAction(
+            identifier: Self.stopSessionActionIdentifier,
+            title: "停止",
+            options: [.destructive]
+        )
+        let helpCategory = UNNotificationCategory(
+            identifier: Self.needHelpCategoryIdentifier,
+            actions: [resumeAction, stopAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([helpCategory])
     }
 
     func authorizationStatus() async -> UNAuthorizationStatus {
@@ -110,6 +136,32 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
         try? await center.add(request)
     }
 
+    /// Posts an interactive local notification when `need_help` pauses a turn so the user can
+    /// complete Face ID / CAPTCHA and tap "继续执行" right from the notification banner.
+    func postNeedHelpRequest(_ reason: String) async {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard status == .authorized || status == .provisional || status == .ephemeral else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Siri Auto 需要协助"
+        content.body = reason.isEmpty ? "请完成当前验证后点击“继续执行”。" : reason
+        content.sound = .default
+        content.categoryIdentifier = Self.needHelpCategoryIdentifier
+        content.interruptionLevel = .timeSensitive
+
+        let request = UNNotificationRequest(
+            identifier: Self.needHelpNotificationIdentifier,
+            content: content,
+            trigger: nil
+        )
+        try? await center.add(request)
+    }
+
+    func clearNeedHelpRequest() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.needHelpNotificationIdentifier])
+    }
+
     func clearDeliveredReplies() {
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notifications in
@@ -132,5 +184,21 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecke
         } else {
             completionHandler([.banner, .list, .sound])
         }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        switch response.actionIdentifier {
+        case Self.resumeHelpActionIdentifier:
+            NotificationCenter.default.post(name: .stardiveResumeRequested, object: nil)
+        case Self.stopSessionActionIdentifier:
+            NotificationCenter.default.post(name: .stardiveStopRequested, object: nil)
+        default:
+            break
+        }
+        completionHandler()
     }
 }

@@ -5,6 +5,7 @@ extension Notification.Name {
     static let stardiveStopRequested = Notification.Name("stardive.stopRequested")
     static let stardiveCancelRequested = Notification.Name("stardive.cancelRequested")
     static let stardiveToggleMicMuteRequested = Notification.Name("stardive.toggleMicMuteRequested")
+    static let stardiveResumeRequested = Notification.Name("stardive.resumeRequested")
 }
 
 /// The Stop button in the Dynamic Island. A LiveActivityIntent runs in the app's process, so
@@ -37,6 +38,17 @@ struct ToggleMicMuteIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         NotificationCenter.default.post(name: .stardiveToggleMicMuteRequested, object: nil)
+        return .result()
+    }
+}
+
+/// Resumes an active turn paused by `need_help` after the user completes Face ID, login, or CAPTCHA.
+struct ResumeSessionIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "继续执行 Siri Auto 任务"
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .stardiveResumeRequested, object: nil)
         return .result()
     }
 }

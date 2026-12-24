@@ -35,11 +35,15 @@ public enum ActionPrompt {
         open "<app name>"       open an app directly
         open_url "<url>"        open a URL or app deep link directly (e.g. https://, weixin://)
         wait <seconds>
+        plan "<steps>"          save or update a concise step checklist for complex multi-step tasks
+        note "<key fact>"       save important findings (prices, shop names, addresses, progress) to your persistent scratchpad
+        need_help "<reason>"    pause and notify the user ONLY when blocked by Face ID, CAPTCHA, SMS code, or login you cannot pass
         confirm "<what>"        announce a risky action before it
         say "<text>"            a short answer for the user
         done "<few words>"      the instruction is complete
 
         Rules:
+        - For multi-step, comparison, or long tasks, emit plan "<1. ... | 2. ... | 3. ...>" on your first step and update it as needed. Use note "<fact>" whenever you discover key data (prices, store names, addresses, order numbers, completed progress) so you never forget across pages or turns; scratchpad notes are never pruned.
         - Batch continuous steps in ONE reply whenever the sequence is predictable! The phone runs \
         these chains locally in milliseconds without extra cloud round trips:
           1) Cross-page navigation + search: open "美团" -> tap_text "外卖" -> tap_text "搜索" -> type "麻辣烫" -> enter
@@ -75,8 +79,7 @@ public enum ActionPrompt {
         open the parent app if needed and tap into the service directly.
         - If an opened app shows a black or blank screen with Elements: none even after waiting once, \
         it is likely protected by Face ID App Lock (需要面容 ID), an in-app privacy lock, or screen lock—do \
-        NOT keep repeating wait or open. Immediately tell the user concisely with say (asking them to \
-        unlock Face ID or disable App Lock for that app) and end with done.
+        NOT keep repeating wait or open. Emit need_help "<concise explanation asking user to unlock Face ID / pass CAPTCHA / enter SMS code>" so the task pauses cleanly and resumes right after the user taps Continue.
         - Answer questions with say, from what is on the screen.
         - When present, User profile & preferences holds the user's persistent preferences, addresses, \
         dietary/taste notes, budgets and custom rules. Apply them automatically without asking again.
@@ -102,8 +105,9 @@ public enum ActionPrompt {
     }
 
     /// The text of the user message: optional session memory (earlier turns or compressed
-    /// summaries), the instruction (marked when the user is still speaking), optional parallel
-    /// user messages captured while working, the steps taken with their outcomes, the screen (its
+    /// summaries), the instruction (marked when the user is still speaking), optional active plan
+    /// and working scratchpad notes, optional parallel user messages captured while working,
+    /// the steps taken with their outcomes, optional recovery notice, the screen (its
     /// size, plus the app and keyboard when known) and the element list, one element per line as
     /// `<n> <Kind> "<label>" at <cx>,<cy>`. Positions are in `coordinates`. The screenshot is sent
     /// separately.
@@ -124,6 +128,19 @@ public enum ActionPrompt {
         text += request.sentenceUnfinished
             ? "Instruction (unfinished, the user is still speaking): \(request.instruction)\n"
             : "Instruction: \(request.instruction)\n"
+        let activePlan = request.activePlan.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activePlan.isEmpty {
+            text += "Current plan: \(activePlan)\n"
+        }
+        let notes = request.scratchpad
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !notes.isEmpty {
+            text += "Scratchpad notes:\n"
+            for item in notes {
+                text += "- \(item)\n"
+            }
+        }
         let pendingMessages = request.pendingUserMessages.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if !pendingMessages.isEmpty {
             text += "New user message(s) while working:\n"
@@ -144,6 +161,10 @@ public enum ActionPrompt {
                 let target = step.target.isEmpty ? "" : " (\(step.target))"
                 text += "\(ActionLine.format(action))\(target) -> \(step.outcome)\n"
             }
+        }
+        let recoveryHint = request.recoveryHint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !recoveryHint.isEmpty {
+            text += "Notice: \(recoveryHint)\n"
         }
         switch coordinates {
         case .points: text += "Screen: \(integer(observation.width))x\(integer(observation.height)) points"

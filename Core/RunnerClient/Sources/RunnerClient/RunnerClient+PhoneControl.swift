@@ -163,6 +163,12 @@ extension RunnerClient: PhoneControl {
             _ = try await call("open_url", ["url": .string(url), "settle": false])
         case .wait(let seconds):
             try await Task.sleep(nanoseconds: Self.nanoseconds(waiting: seconds))
+        case .plan:
+            throw RunnerError.notAPhoneAction("plan")
+        case .note:
+            throw RunnerError.notAPhoneAction("note")
+        case .needHelp:
+            throw RunnerError.notAPhoneAction("need_help")
         case .confirm:
             throw RunnerError.notAPhoneAction("confirm")
         case .say:

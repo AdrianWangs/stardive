@@ -21,24 +21,29 @@ public struct SessionMemory: Sendable, Equatable {
         public var answer: String?
         /// Summary from `done` or short error/halt outcome.
         public var outcome: String
+        /// Scratchpad notes captured during this turn via `note "..."` or script `collect`.
+        public var notes: [String]
 
         public init(
             instruction: String,
             appBundleID: String = "",
             steps: [CompletedStep] = [],
             answer: String? = nil,
-            outcome: String = ""
+            outcome: String = "",
+            notes: [String] = []
         ) {
             self.instruction = instruction
             self.appBundleID = appBundleID
             self.steps = steps
             self.answer = answer
             self.outcome = outcome
+            self.notes = notes
         }
     }
 
     public static let defaultRecentDetailLimit = 5
     public static let defaultMaxHistorySteps = 16
+    public static let marathonFoldThreshold = 60
 
     public var maxTurns: Int
     public var maxCharacters: Int
@@ -64,7 +69,8 @@ public struct SessionMemory: Sendable, Equatable {
         let cleanedInstruction = entry.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedAnswer = (entry.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedOutcome = entry.outcome.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanedInstruction.isEmpty || !entry.steps.isEmpty || !cleanedAnswer.isEmpty || !cleanedOutcome.isEmpty else {
+        let hasNotes = entry.notes.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !cleanedInstruction.isEmpty || !entry.steps.isEmpty || !cleanedAnswer.isEmpty || !cleanedOutcome.isEmpty || hasNotes else {
             return
         }
         entries.append(entry)
@@ -260,6 +266,53 @@ public struct SessionMemory: Sendable, Equatable {
         return result.joined(separator: "\n")
     }
 
+    /// For marathon single tasks (> 60 steps), lightly folds consecutive successful `swipe` and `wait`
+    /// steps without discarding earlier meaningful steps. Shorter tasks keep full raw history verbatim;
+    /// core findings are maintained by the AI itself via `plan` and `note`.
+    public static func lightlyFoldLongTaskHistory(
+        _ steps: [CompletedStep],
+        threshold: Int = SessionMemory.marathonFoldThreshold
+    ) -> [CompletedStep] {
+        guard threshold > 0, steps.count > threshold else { return steps }
+        var result: [CompletedStep] = []
+        result.reserveCapacity(steps.count)
+        var i = 0
+        while i < steps.count {
+            let step = steps[i]
+            if case .swipe(let dir) = step.action, step.outcome == "ok" {
+                var count = 1
+                while i + count < steps.count,
+                      steps[i + count].action == .swipe(dir),
+                      steps[i + count].outcome == "ok" {
+                    count += 1
+                }
+                if count > 1 {
+                    result.append(CompletedStep(action: .swipe(dir), target: step.target, outcome: "ok (x\(count))"))
+                } else {
+                    result.append(step)
+                }
+                i += count
+            } else if case .wait = step.action, step.outcome == "ok" {
+                var count = 1
+                while i + count < steps.count,
+                      case .wait = steps[i + count].action,
+                      steps[i + count].outcome == "ok" {
+                    count += 1
+                }
+                if count > 1 {
+                    result.append(CompletedStep(action: step.action, target: step.target, outcome: "ok (x\(count))"))
+                } else {
+                    result.append(step)
+                }
+                i += count
+            } else {
+                result.append(step)
+                i += 1
+            }
+        }
+        return result
+    }
+
     // MARK: - Rendering helpers
 
     private static let earlierPrefix = "[Earlier] "
@@ -367,6 +420,11 @@ public struct SessionMemory: Sendable, Equatable {
         if !stepsSummary.isEmpty {
             parts.append("steps: \(stepsSummary)")
         }
+        let notesList = effectiveNotes(for: entry)
+        if !notesList.isEmpty {
+            let renderedNotes = notesList.prefix(4).map { Self.clip($0, max: 90) }.joined(separator: "; ")
+            parts.append("notes: \(renderedNotes)")
+        }
         if let answer = effectiveAnswer(for: entry) {
             parts.append("said: \"\(Self.clip(answer, max: 180))\"")
         }
@@ -387,6 +445,11 @@ public struct SessionMemory: Sendable, Equatable {
         }
 
         var parts = [header]
+        let notesList = effectiveNotes(for: entry)
+        if !notesList.isEmpty {
+            let renderedNotes = notesList.prefix(2).map { Self.clip($0, max: 60) }.joined(separator: "; ")
+            parts.append("notes: \(renderedNotes)")
+        }
         if let answer = effectiveAnswer(for: entry) {
             parts.append("said: \"\(Self.clip(answer, max: 120))\"")
         }
@@ -397,11 +460,12 @@ public struct SessionMemory: Sendable, Equatable {
     }
 
     /// Compact rolling summary fragment for older turns: preserves apps opened, text typed,
-    /// facts/answers stated and outcomes while stripping repetitive low-level tap noise.
+    /// scratchpad notes, facts/answers stated and outcomes while stripping repetitive low-level tap noise.
     private func formatCompactFragment(_ entry: Entry) -> String {
         var appsOpened: [String] = []
         var typedTexts: [String] = []
         var answers: [String] = []
+        var notes: [String] = []
 
         for step in entry.steps {
             switch step.action {
@@ -411,12 +475,20 @@ public struct SessionMemory: Sendable, Equatable {
             case .type(let text):
                 let clean = Self.clip(Self.singleLine(text), max: 40)
                 if !clean.isEmpty, !typedTexts.contains(clean) { typedTexts.append(clean) }
+            case .note(let text):
+                let clean = Self.clip(Self.singleLine(text), max: 60)
+                if !clean.isEmpty, !notes.contains(clean) { notes.append(clean) }
             case .say(let text):
                 let clean = Self.clip(Self.singleLine(text), max: 80)
                 if !clean.isEmpty, !answers.contains(clean) { answers.append(clean) }
             default:
                 break
             }
+        }
+
+        for note in entry.notes {
+            let clean = Self.clip(Self.singleLine(note), max: 60)
+            if !clean.isEmpty, !notes.contains(clean) { notes.append(clean) }
         }
 
         if let explicitAnswer = entry.answer {
@@ -437,6 +509,10 @@ public struct SessionMemory: Sendable, Equatable {
         if !typedTexts.isEmpty {
             let joined = typedTexts.prefix(3).map { "\"\($0)\"" }.joined(separator: ", ")
             details.append("typed \(joined)")
+        }
+        if !notes.isEmpty {
+            let joined = notes.prefix(2).joined(separator: "; ")
+            details.append("notes: \(joined)")
         }
         if !answers.isEmpty {
             let joined = answers.prefix(2).map { "\"\($0)\"" }.joined(separator: ", ")
@@ -486,7 +562,7 @@ public struct SessionMemory: Sendable, Equatable {
             let isFailure = step.outcome != "ok" && !step.outcome.isEmpty
 
             switch step.action {
-            case .wait, .confirm, .say, .done:
+            case .wait, .plan, .note, .needHelp, .confirm, .say, .done:
                 index += 1
                 continue
             case .swipe(let direction):
@@ -555,6 +631,21 @@ public struct SessionMemory: Sendable, Equatable {
         return ordered.joined(separator: ", ") + " (+\(omitted) more)"
     }
 
+    private func effectiveNotes(for entry: Entry) -> [String] {
+        var result: [String] = []
+        for note in entry.notes {
+            let clean = Self.singleLine(note)
+            if !clean.isEmpty, !result.contains(clean) { result.append(clean) }
+        }
+        for step in entry.steps {
+            if case .note(let text) = step.action {
+                let clean = Self.singleLine(text)
+                if !clean.isEmpty, !result.contains(clean) { result.append(clean) }
+            }
+        }
+        return result
+    }
+
     private func effectiveAnswer(for entry: Entry) -> String? {
         if let explicit = entry.answer {
             let clean = Self.singleLine(explicit)
@@ -610,7 +701,7 @@ public struct SessionMemory: Sendable, Equatable {
     private static func stepPriority(_ step: CompletedStep) -> Int {
         if step.outcome != "ok" && !step.outcome.isEmpty { return 2 }
         switch step.action {
-        case .open, .openURL, .type, .enter, .home, .say, .done:
+        case .open, .openURL, .type, .enter, .home, .plan, .note, .needHelp, .say, .done:
             return 2
         case .tap, .tapPoint, .doubleTap, .longPress:
             return step.target.isEmpty ? 0 : 1

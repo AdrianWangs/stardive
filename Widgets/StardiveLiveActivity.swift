@@ -80,6 +80,7 @@ private func isHighlightedReply(_ state: StardiveActivityAttributes.ContentState
 
 private func isShowingMutedIndicator(_ state: StardiveActivityAttributes.ContentState) -> Bool {
     state.isMicMuted
+        && !state.needsHelp
         && state.countdown == nil
         && state.phase != .confirming
         && state.phase != .error
@@ -87,6 +88,7 @@ private func isShowingMutedIndicator(_ state: StardiveActivityAttributes.Content
 }
 
 private func stateTint(for state: StardiveActivityAttributes.ContentState) -> Color {
+    if state.needsHelp { return .yellow }
     if isHighlightedReply(state) { return .mint }
     if isShowingMutedIndicator(state) { return mutedAmberTint }
     switch state.phase {
@@ -103,6 +105,7 @@ private struct PhaseIcon: View {
     let state: StardiveActivityAttributes.ContentState
 
     private var symbol: String {
+        if state.needsHelp { return "hand.raised.fill" }
         if isHighlightedReply(state) { return "bubble.left.and.text.bubble.right.fill" }
         if isShowingMutedIndicator(state) { return "mic.slash.fill" }
         return state.phase.symbol
@@ -115,12 +118,26 @@ private struct PhaseIcon: View {
     }
 }
 
-/// Cancel while a risky action counts down; otherwise Mute/Unmute + Stop side by side.
+/// Resume/Stop when waiting for human help; Cancel while counting down; otherwise Mute/Unmute + Stop.
 private struct SessionButton: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
-        if let seconds = state.countdown {
+        if state.needsHelp {
+            HStack(spacing: 6) {
+                Button(intent: ResumeSessionIntent()) {
+                    Label("继续", systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(.green)
+
+                Button(intent: StopSessionIntent()) {
+                    Label("停止", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(.red)
+            }
+        } else if let seconds = state.countdown {
             Button(intent: CancelConfirmationIntent()) {
                 Label("取消 (\(seconds))", systemImage: "xmark")
                     .font(.caption.weight(.semibold))

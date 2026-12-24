@@ -106,6 +106,9 @@ public enum SwipeDirection: String, Sendable, Codable, CaseIterable {
 ///     open "<app name>"
 ///     open_url "<url>"          open a URL or app deep link directly
 ///     wait <seconds>
+///     plan "<steps>"            outline or update the concise multi-step checklist for this task
+///     note "<fact>"             record key findings/progress to the persistent working scratchpad
+///     need_help "<reason>"      pause and ask the user to complete Face ID, CAPTCHA, or login
 ///     confirm "<what>"          the next action is risky; the loop counts down first
 ///     say "<text>"              a short answer for the user
 ///     done "<few words>"        the instruction is complete
@@ -124,14 +127,18 @@ public enum Action: Sendable, Equatable {
     case open(app: String)
     case openURL(url: String)
     case wait(seconds: Double)
+    case plan(steps: String)
+    case note(text: String)
+    case needHelp(reason: String)
     case confirm(what: String)
     case say(text: String)
     case done(summary: String)
 
-    /// Whether a `PhoneControl` performs this action. `confirm`, `say` and `done` are handled by the loop.
+    /// Whether a `PhoneControl` performs this action. Meta-actions (`plan`, `note`, `needHelp`,
+    /// `confirm`, `say`, `done`) are handled locally by the loop.
     public var touchesPhone: Bool {
         switch self {
-        case .confirm, .say, .done: false
+        case .plan, .note, .needHelp, .confirm, .say, .done: false
         default: true
         }
     }
@@ -210,6 +217,12 @@ public struct ModelRequest: Sendable {
     public var compressedHistorySummary: String = ""
     /// True when the loop intentionally omitted the screenshot for a fast text-only decision.
     public var textOnlyMode: Bool = false
+    /// Current multi-step plan saved by the AI via `plan "..."`, always pinned near the top.
+    public var activePlan: String = ""
+    /// Working scratchpad facts recorded by the AI via `note "..."` (or script `collect`), never pruned.
+    public var scratchpad: [String] = []
+    /// Short recovery hint attached when the loop detects stuck/unchanged screens or failed verification.
+    public var recoveryHint: String = ""
 
     public init(
         instruction: String,
@@ -220,7 +233,10 @@ public struct ModelRequest: Sendable {
         pendingUserMessages: [String] = [],
         userContext: String = "",
         compressedHistorySummary: String = "",
-        textOnlyMode: Bool = false
+        textOnlyMode: Bool = false,
+        activePlan: String = "",
+        scratchpad: [String] = [],
+        recoveryHint: String = ""
     ) {
         self.instruction = instruction
         self.observation = observation
@@ -231,6 +247,9 @@ public struct ModelRequest: Sendable {
         self.userContext = userContext
         self.compressedHistorySummary = compressedHistorySummary
         self.textOnlyMode = textOnlyMode
+        self.activePlan = activePlan
+        self.scratchpad = scratchpad
+        self.recoveryHint = recoveryHint
     }
 }
 
@@ -306,11 +325,20 @@ public struct AgentStatus: Sendable, Equatable {
     public var detail: String
     /// Seconds left before a risky action runs, while `phase` is `.confirming`.
     public var countdown: Double?
+    /// True when the loop paused via `need_help` and is waiting for the user to tap Resume.
+    public var waitingForHelp: Bool
 
-    public init(phase: AgentPhase, label: String, detail: String = "", countdown: Double? = nil) {
+    public init(
+        phase: AgentPhase,
+        label: String,
+        detail: String = "",
+        countdown: Double? = nil,
+        waitingForHelp: Bool = false
+    ) {
         self.phase = phase
         self.label = label
         self.detail = detail
         self.countdown = countdown
+        self.waitingForHelp = waitingForHelp
     }
 }

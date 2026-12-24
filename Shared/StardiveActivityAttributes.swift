@@ -32,9 +32,11 @@ struct StardiveActivityAttributes: ActivityAttributes {
         var replySequence: Int = 0
         /// True when microphone/speech recognition is paused ("quiet work mode") while the session stays active.
         var isMicMuted: Bool = false
+        /// True when the agent paused via `need_help` and is waiting for the user to tap Continue.
+        var needsHelp: Bool = false
 
         enum CodingKeys: String, CodingKey {
-            case phase, label, heard, countdown, isReply, replySequence, isMicMuted
+            case phase, label, heard, countdown, isReply, replySequence, isMicMuted, needsHelp
         }
 
         init(
@@ -44,7 +46,8 @@ struct StardiveActivityAttributes: ActivityAttributes {
             countdown: Int? = nil,
             isReply: Bool = false,
             replySequence: Int = 0,
-            isMicMuted: Bool = false
+            isMicMuted: Bool = false,
+            needsHelp: Bool = false
         ) {
             self.phase = phase
             self.label = label
@@ -53,6 +56,7 @@ struct StardiveActivityAttributes: ActivityAttributes {
             self.isReply = isReply
             self.replySequence = replySequence
             self.isMicMuted = isMicMuted
+            self.needsHelp = needsHelp
         }
 
         /// Tolerates legacy cached Live Activity payloads that predate newer fields.
@@ -65,6 +69,7 @@ struct StardiveActivityAttributes: ActivityAttributes {
             isReply = try container.decodeIfPresent(Bool.self, forKey: .isReply) ?? false
             replySequence = try container.decodeIfPresent(Int.self, forKey: .replySequence) ?? 0
             isMicMuted = try container.decodeIfPresent(Bool.self, forKey: .isMicMuted) ?? false
+            needsHelp = try container.decodeIfPresent(Bool.self, forKey: .needsHelp) ?? false
         }
     }
 

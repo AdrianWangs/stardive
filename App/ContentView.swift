@@ -66,6 +66,40 @@ struct ContentView: View {
                 .padding(.horizontal, 20)
             }
 
+            if session.needsHelp {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("需要你处理后继续", systemImage: "hand.raised.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.yellow)
+                    Text(session.heard.isEmpty ? "请完成面容 ID / 验证码 / 登录后点击继续。" : session.heard)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await session.resumeFromHelp() }
+                        } label: {
+                            Label("已完成，继续执行", systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .accessibilityIdentifier("resume-help-button")
+
+                        Button(role: .destructive) {
+                            Task { await session.stop() }
+                        } label: {
+                            Text("停止")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(14)
+                .background(.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 20)
+            }
+
             if !session.problem.isEmpty {
                 Text(session.problem)
                     .font(.footnote)

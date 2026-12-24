@@ -44,6 +44,9 @@ extension Action {
         case .open(let app): "Opening \(app)"
         case .openURL: "Opening Link"
         case .wait: "Waiting"
+        case .plan: "Planning"
+        case .note: "Noting"
+        case .needHelp: "Needs Help"
         case .confirm: "Confirming"
         case .say: "Answering"
         case .done: "Done"
@@ -65,6 +68,10 @@ extension AgentStatus {
 
     static func confirming(_ what: String, secondsLeft: Int) -> AgentStatus {
         AgentStatus(phase: .confirming, label: "Confirming", detail: what, countdown: Double(secondsLeft))
+    }
+
+    static func waitingForHelp(_ reason: String) -> AgentStatus {
+        AgentStatus(phase: .confirming, label: "Needs Help", detail: reason, countdown: nil, waitingForHelp: true)
     }
 
     static func done(_ detail: String) -> AgentStatus {

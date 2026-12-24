@@ -123,6 +123,27 @@ final class SessionController: ObservableObject {
         let isReply: Bool
         let replySequence: Int
         let newReplyText: String?
+        let needsHelp: Bool
+
+        init(
+            phase: Phase,
+            label: String,
+            heard: String,
+            countdown: Int?,
+            isReply: Bool,
+            replySequence: Int,
+            newReplyText: String?,
+            needsHelp: Bool = false
+        ) {
+            self.phase = phase
+            self.label = label
+            self.heard = heard
+            self.countdown = countdown
+            self.isReply = isReply
+            self.replySequence = replySequence
+            self.newReplyText = newReplyText
+            self.needsHelp = needsHelp
+        }
     }
 
     static func loadReplyAlertMode(from defaults: UserDefaults = .standard) -> ReplyAlertMode {
@@ -153,6 +174,20 @@ final class SessionController: ObservableObject {
         let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
         let translatedDetail = status.detail.isEmpty ? "" : L10n.statusDetail(status.detail)
         let fallbackDetail = translatedDetail.isEmpty ? (lastUtterance ?? "") : translatedDetail
+
+        if status.waitingForHelp {
+            state.activeReply = nil
+            return PresentedStatus(
+                phase: .confirming,
+                label: L10n.statusLabel(status.label),
+                heard: fallbackDetail,
+                countdown: nil,
+                isReply: false,
+                replySequence: state.replySequence,
+                newReplyText: nil,
+                needsHelp: true
+            )
+        }
 
         if status.label == "Answering" {
             let reply = translatedDetail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,6 +401,8 @@ final class SessionController: ObservableObject {
         config.preservesMemoryOnScroll = true
         config.sessionMemoryMaxTurns = 24
         config.sessionMemoryMaxChars = 3600
+        config.verifiesBeforeDone = true
+        config.stuckDetectionThreshold = 2
         config.userContext = userContext.trimmingCharacters(in: .whitespacesAndNewlines)
         return config
     }
@@ -421,6 +458,7 @@ final class SessionController: ObservableObject {
     @Published private(set) var isStopping = false
     @Published private(set) var isRunning = false
     @Published private(set) var isMicMuted = false
+    @Published private(set) var needsHelp = false
     @Published private(set) var sessionUsesSpeech = false
     var canConfigure: Bool { !isRunning && !isStarting && !isStopping }
     @Published private(set) var phase: Phase = .listening
@@ -469,6 +507,9 @@ final class SessionController: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: .stardiveToggleMicMuteRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.toggleMicMute() }
+        }
+        NotificationCenter.default.addObserver(forName: .stardiveResumeRequested, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.resumeFromHelp() }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.updateIdleTimer() }
@@ -687,8 +728,10 @@ final class SessionController: ObservableObject {
         isTTSMuted = false
         speechStreamPaused = false
         isMicMuted = false
+        needsHelp = false
         sessionUsesSpeech = false
         mic.setGateMuted(false)
+        ReplyNotifier.shared.clearNeedHelpRequest()
         let recognizer = detachInput()
         speechName = "off"
         let previous = loop
@@ -1088,6 +1131,12 @@ final class SessionController: ObservableObject {
         await loop?.cancelPendingConfirmation()
     }
 
+    func resumeFromHelp() async {
+        needsHelp = false
+        ReplyNotifier.shared.clearNeedHelpRequest()
+        await loop?.resumeFromHelp()
+    }
+
     func clearMemory() async {
         utterances = []
         transcript = []
@@ -1119,6 +1168,15 @@ final class SessionController: ObservableObject {
             }
         }
         let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
+        if presented.needsHelp {
+            let reason = presented.heard
+            log.add("need_help: \(reason)")
+            Task {
+                await ReplyNotifier.shared.postNeedHelpRequest(reason)
+            }
+        } else if needsHelp {
+            ReplyNotifier.shared.clearNeedHelpRequest()
+        }
         if let reply = presented.newReplyText {
             lastReply = reply
             transcript.append(TranscriptEntry(role: .assistant, text: reply))
@@ -1148,7 +1206,7 @@ final class SessionController: ObservableObject {
             show(.done, "AI 回复", heard: active, isReply: true, replySequence: presented.replySequence)
             return
         }
-        if presented.countdown != nil || presented.phase == .error {
+        if presented.countdown != nil || presented.needsHelp || presented.phase == .error {
             replyHoldUntil = .distantPast
             replyHoldTimer?.cancel()
             replyHoldTimer = nil
@@ -1159,7 +1217,8 @@ final class SessionController: ObservableObject {
             heard: presented.heard,
             countdown: presented.countdown,
             isReply: presented.isReply,
-            replySequence: presented.replySequence
+            replySequence: presented.replySequence,
+            needsHelp: presented.needsHelp
         )
     }
 
@@ -1179,7 +1238,8 @@ final class SessionController: ObservableObject {
             countdown: lastCountdown,
             isReply: lastIsReply,
             replySequence: replyState.replySequence,
-            isMicMuted: isMicMuted
+            isMicMuted: isMicMuted,
+            needsHelp: needsHelp
         ))
     }
 
@@ -1189,12 +1249,14 @@ final class SessionController: ObservableObject {
         heard: String,
         countdown: Int? = nil,
         isReply: Bool = false,
-        replySequence: Int? = nil
+        replySequence: Int? = nil,
+        needsHelp: Bool = false
     ) {
         let resolvedLabel = (phase == .listening && isMicMuted) ? "已静音" : label
         self.phase = phase
         self.label = resolvedLabel
         self.heard = heard
+        self.needsHelp = needsHelp
         self.lastCountdown = countdown
         self.lastIsReply = isReply
         island.set(.init(
@@ -1204,7 +1266,8 @@ final class SessionController: ObservableObject {
             countdown: countdown,
             isReply: isReply,
             replySequence: replySequence ?? replyState.replySequence,
-            isMicMuted: isMicMuted
+            isMicMuted: isMicMuted,
+            needsHelp: needsHelp
         ))
     }
 
@@ -1229,6 +1292,7 @@ final class SessionController: ObservableObject {
             "last_reply": lastReply,
             "reply_alert_mode": replyAlertMode.rawValue,
             "mic_muted": isMicMuted,
+            "needs_help": needsHelp,
             "auto_mute_while_acting": autoMuteWhileActing,
             "utterances": utterances,
             "problem": problem,

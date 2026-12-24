@@ -45,6 +45,10 @@ public enum ActionLine {
         case "open_url", "open-url", "openurl":
             return textArgument(argument).flatMap { $0.isEmpty ? nil : .openURL(url: $0) }
         case "wait": return wait(argument)
+        case "plan": return textArgument(argument).flatMap { $0.isEmpty ? nil : .plan(steps: $0) }
+        case "note": return textArgument(argument).flatMap { $0.isEmpty ? nil : .note(text: $0) }
+        case "need_help", "need-help", "needhelp":
+            return textArgument(argument).flatMap { $0.isEmpty ? nil : .needHelp(reason: $0) }
         case "confirm": return textArgument(argument).map { .confirm(what: $0) }
         case "say": return textArgument(argument).flatMap { $0.isEmpty ? nil : .say(text: $0) }
         case "done": return textArgument(argument).map { .done(summary: $0) }
@@ -69,6 +73,9 @@ public enum ActionLine {
         case .open(let app): "open \(quote(app))"
         case .openURL(let url): "open_url \(quote(url))"
         case .wait(let seconds): "wait \(number(seconds))"
+        case .plan(let steps): "plan \(quote(steps))"
+        case .note(let text): "note \(quote(text))"
+        case .needHelp(let reason): "need_help \(quote(reason))"
         case .confirm(let what): "confirm \(quote(what))"
         case .say(let text): "say \(quote(text))"
         case .done(let summary): summary.isEmpty ? "done" : "done \(quote(summary))"

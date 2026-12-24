@@ -182,4 +182,43 @@ final class ActionPromptTests: XCTestCase {
         XCTAssertTrue(buttonIndices.contains(120))
         XCTAssertEqual(buttonIndices.count, 20)
     }
+
+    func testClosedLoopMetaActionsAndPromptSections() {
+        XCTAssertEqual(
+            ActionLine.parse(#"plan "1.搜3家店 | 2.记价格 | 3.加购""#),
+            .plan(steps: "1.搜3家店 | 2.记价格 | 3.加购")
+        )
+        XCTAssertEqual(
+            ActionLine.format(.plan(steps: "1.搜3家店 | 2.记价格")),
+            #"plan "1.搜3家店 | 2.记价格""#
+        )
+        XCTAssertEqual(
+            ActionLine.parse(#"note "A店: ¥28, 免配送费""#),
+            .note(text: "A店: ¥28, 免配送费")
+        )
+        XCTAssertEqual(
+            ActionLine.parse(#"need_help "请完成图形验证码""#),
+            .needHelp(reason: "请完成图形验证码")
+        )
+
+        var parser = ActionLineParser()
+        let streamed = parser.feed("plan \"1.A, 2.B; 3.C\"\nnote \"Shop 1: ¥20, tap 3\"\nneed_help \"Face ID\"\n") + parser.finish()
+        XCTAssertEqual(streamed, [
+            .plan(steps: "1.A, 2.B; 3.C"),
+            .note(text: "Shop 1: ¥20, tap 3"),
+            .needHelp(reason: "Face ID"),
+        ])
+
+        let request = ModelRequest(
+            instruction: "对比价格",
+            observation: screen,
+            activePlan: "1.看A店 | 2.看B店",
+            scratchpad: ["A店 ¥28", "B店 ¥24"],
+            recoveryHint: "last 2 actions did not change the screen"
+        )
+        let rendered = ActionPrompt.userText(for: request)
+        XCTAssertTrue(rendered.contains("Current plan: 1.看A店 | 2.看B店\n"))
+        XCTAssertTrue(rendered.contains("Scratchpad notes:\n- A店 ¥28\n- B店 ¥24\n"))
+        XCTAssertTrue(rendered.contains("Notice: last 2 actions did not change the screen\n"))
+    }
 }

@@ -72,6 +72,12 @@ public struct AgentLoopConfig: Sendable {
     /// Maximum age (seconds) of an observation before a tap re-verifies the element tree first.
     /// Set `<= 0` to skip pre-tap re-verification.
     public var tapFreshness: TimeInterval
+    /// When `true`, performs a lightweight tree-only verification check if the model emits `done`
+    /// in the same batch right after a state-changing action, preventing hallucinated completion.
+    public var verifiesBeforeDone: Bool
+    /// Consecutive batches whose actions leave the screen controls unchanged before forcing a
+    /// screenshot and attaching a short stuck-recovery notice. `<= 0` disables stuck detection.
+    public var stuckDetectionThreshold: Int
 
     public init(
         maxActions: Int = 25,
@@ -93,7 +99,9 @@ public struct AgentLoopConfig: Sendable {
         sessionMemoryMaxChars: Int = 3200,
         userContext: String = "",
         visionPolicy: VisionPolicy = .always,
-        tapFreshness: TimeInterval = 2
+        tapFreshness: TimeInterval = 2,
+        verifiesBeforeDone: Bool = false,
+        stuckDetectionThreshold: Int = 2
     ) {
         self.maxActions = maxActions
         self.maxModelCalls = maxModelCalls
@@ -115,5 +123,7 @@ public struct AgentLoopConfig: Sendable {
         self.userContext = userContext
         self.visionPolicy = visionPolicy
         self.tapFreshness = tapFreshness
+        self.verifiesBeforeDone = verifiesBeforeDone
+        self.stuckDetectionThreshold = stuckDetectionThreshold
     }
 }

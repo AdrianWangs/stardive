@@ -88,6 +88,8 @@ public actor AgentLoop {
     /// Pieces of work started and not yet finished, the cancelled ones still unwinding included.
     private var unfinishedWork = 0
     private var isCountingDown = false
+    private var isWaitingForHelp = false
+    private var helpWaiter: CheckedContinuation<Bool, Never>?
     /// The turn that has the phone, or is queued for it, and the assignment it works on.
     private var activeTurn: (serial: Int, assignmentID: Int)?
     private var turnCount = 0
@@ -277,6 +279,15 @@ public actor AgentLoop {
         dismiss(showing: .halted("Cancelled", detail: lastStatus.detail))
     }
 
+    /// Resumes a turn paused by `need_help`, keeping its active plan and working scratchpad intact.
+    public func resumeFromHelp() {
+        guard isWaitingForHelp else { return }
+        isWaitingForHelp = false
+        let waiter = helpWaiter
+        helpWaiter = nil
+        waiter?.resume(returning: true)
+    }
+
     /// Halts the current task and any countdown. The loop stays ready for the next utterance.
     public func stop() {
         dismiss(showing: .halted("Stopped", detail: ""))
@@ -296,6 +307,7 @@ public actor AgentLoop {
         let previous = work
         previous?.cancel()
         speechMoved()
+        cancelHelpWaiter()
         isCountingDown = false
         unfinishedWork += 1
         work = Task {
@@ -303,6 +315,13 @@ public actor AgentLoop {
             await body()
             self.unfinishedWork -= 1
         }
+    }
+
+    private func cancelHelpWaiter() {
+        isWaitingForHelp = false
+        let waiter = helpWaiter
+        helpWaiter = nil
+        waiter?.resume(returning: false)
     }
 
     /// Ends the task for good (it will not be corrected), shows `status`, then returns to listening.
@@ -443,6 +462,7 @@ public actor AgentLoop {
             emit(.thinking(about: pendingOrHeard(in: turn)))
             let before = observation
             let performed = turn.metrics.actions
+            turn.lastBatchHadNonKeyMutation = false
             let end = try await runBatch(decidedFrom: observation, turn: &turn)
             if case .done = end { return }
             // Checked before settling and looking, which would only delay the error. Calls
@@ -468,8 +488,18 @@ public actor AgentLoop {
             if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
             if turn.metrics.actions > performed {
                 noteTapResult(before: before, after: observation, turn: &turn)
+                if before.sameControls(as: observation), turn.lastBatchHadNonKeyMutation {
+                    turn.unchangedScreenStreak += 1
+                    if config.stuckDetectionThreshold > 0, turn.unchangedScreenStreak >= config.stuckDetectionThreshold {
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen; inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
+                    }
+                } else if !before.sameControls(as: observation) {
+                    turn.unchangedScreenStreak = 0
+                }
             } else if !before.sameControls(as: observation) {
                 turn.missedPoint = nil
+                turn.unchangedScreenStreak = 0
             }
             lookedAt = clock.now()
         }
@@ -568,13 +598,8 @@ public actor AgentLoop {
         }
         let deliveredPending = assignment.pendingUserMessages
         let requestInstruction = assignment.instruction
-        let shouldCompressHistory = config.sessionMemoryMaxTurns > 0
-            || assignment.history.count > SessionMemory.defaultMaxHistorySteps
-        let (liveCompressedSummary, requestHistory) = shouldCompressHistory
-            ? SessionMemory.compressTaskHistory(assignment.history)
-            : (nil, assignment.history)
-        let compressedSummaryParts = assignment.archivedTaskSummaries + (liveCompressedSummary.map { [$0] } ?? [])
-        let compressedHistorySummary = compressedSummaryParts.joined(separator: "; ")
+        let requestHistory = SessionMemory.lightlyFoldLongTaskHistory(assignment.history)
+        let compressedHistorySummary = assignment.archivedTaskSummaries.joined(separator: "; ")
         if !deliveredPending.isEmpty {
             self.assignment?.pendingUserMessages.removeAll()
             for message in deliveredPending {
@@ -592,6 +617,8 @@ public actor AgentLoop {
         )
         let omittedScreenshot = sendObservation.jpeg == nil && observation.jpeg != nil
         turn.forceScreenshotNextLook = false
+        let recoveryHint = turn.pendingRecoveryHint
+        turn.pendingRecoveryHint = ""
         let request = ModelRequest(
             instruction: requestInstruction,
             observation: sendObservation,
@@ -601,7 +628,10 @@ public actor AgentLoop {
             pendingUserMessages: deliveredPending,
             userContext: config.userContext,
             compressedHistorySummary: compressedHistorySummary,
-            textOnlyMode: omittedScreenshot
+            textOnlyMode: omittedScreenshot,
+            activePlan: assignment.activePlan,
+            scratchpad: assignment.scratchpad,
+            recoveryHint: recoveryHint
         )
         turn.metrics.modelCalls += 1
         if early { turn.metrics.earlyModelCalls += 1 }
@@ -638,6 +668,8 @@ public actor AgentLoop {
         var expectsEditor = false
         var lastBatchActionWasTap = false
         var lastBatchActionWasSwipe = false
+        var mutatedScreenSinceLook = false
+        var preMutationObservation = initialObservation
         // Nil once the sentence has ended as the model heard it; the reply is then an ordinary one.
         var heardThen = askedWhileHearing
         do {
@@ -679,6 +711,15 @@ public actor AgentLoop {
                         let checked = try await settledLook()
                         let opened = openingPost ? PostComposer.editorVisible(checked) : checked.openedEditor(since: observation)
                         guard opened else { return .reconsider(checked) }
+                    } else if config.verifiesBeforeDone, mutatedScreenSinceLook {
+                        let checked = try await verifyAfterMutation()
+                        if checked.sameControls(as: preMutationObservation) {
+                            record(CompletedStep(action: action, outcome: "verification: screen unchanged after last action; verify before done"),
+                                   for: turn.assignmentID)
+                            turn.forceScreenshotNextLook = true
+                            turn.pendingRecoveryHint = "verification check showed the screen did not change after your last action; inspect screenshot to confirm whether it succeeded before emitting done"
+                            return .lookAgain(afterTouching: false)
+                        }
                     }
                     record(CompletedStep(action: action), for: turn.assignmentID)
                     end(turn.assignmentID)
@@ -689,6 +730,27 @@ public actor AgentLoop {
                     record(CompletedStep(action: action), for: turn.assignmentID)
                     turn.answer = text
                     emit(.acting(action, detail: text))
+                case .plan(let steps):
+                    let cleaned = steps.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty {
+                        assignment?.activePlan = cleaned
+                    }
+                    record(CompletedStep(action: action), for: turn.assignmentID)
+                case .note(let text):
+                    let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty {
+                        assignment?.appendNote(cleaned)
+                    }
+                    record(CompletedStep(action: action), for: turn.assignmentID)
+                case .needHelp(let reason):
+                    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let displayReason = trimmed.isEmpty ? "请完成当前验证后点击继续" : trimmed
+                    record(CompletedStep(action: action, outcome: "waiting for user"), for: turn.assignmentID)
+                    try await waitForUserHelp(reason: displayReason)
+                    record(CompletedStep(action: action, outcome: "resumed by user"), for: turn.assignmentID)
+                    turn.forceScreenshotNextLook = true
+                    turn.unchangedScreenStreak = 0
+                    return .lookAgain(afterTouching: false)
                 case .confirm(let what):
                     announcedRisk = what
                 case .tapText(let label):
@@ -725,10 +787,13 @@ public actor AgentLoop {
                         }
                     }
                     announcedRisk = nil
+                    preMutationObservation = observation
                     emit(.acting(action, detail: heard(in: turn)))
                     try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
                     expectsEditor = resolved.element.editorKind != nil
                     touchedPhone = true
+                    mutatedScreenSinceLook = true
+                    turn.lastBatchHadNonKeyMutation = true
                     lastBatchActionWasTap = true
                     lastBatchActionWasSwipe = false
                     trust = ScreenTrust.asObserved.after(resolvedTap, decidedFrom: observation)
@@ -756,7 +821,10 @@ public actor AgentLoop {
                         trust: trust,
                         turn: &turn
                     )
-                    if scrollResult.scrolled { touchedPhone = true }
+                    if scrollResult.scrolled {
+                        touchedPhone = true
+                        turn.lastBatchHadNonKeyMutation = true
+                    }
                     guard let resolved = scrollResult.match else {
                         record(CompletedStep(action: action, outcome: "not found after scrolling"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
@@ -774,9 +842,12 @@ public actor AgentLoop {
                         }
                     }
                     announcedRisk = nil
+                    preMutationObservation = observation
                     try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
                     expectsEditor = resolved.element.editorKind != nil
                     touchedPhone = true
+                    mutatedScreenSinceLook = true
+                    turn.lastBatchHadNonKeyMutation = true
                     lastBatchActionWasTap = true
                     lastBatchActionWasSwipe = false
                     trust = ScreenTrust.asObserved.after(resolvedTap, decidedFrom: observation)
@@ -882,11 +953,15 @@ public actor AgentLoop {
                             return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
                         }
                     }
+                    let isStateChanging = Self.isStateChangingAction(action, on: observation)
+                    if isStateChanging { preMutationObservation = observation }
                     emit(.acting(action, detail: heard(in: turn)))
                     try await perform(together, decidedFrom: observation, turn: &turn)
                     expectsEditor = together.last.flatMap { observation.target(of: $0)?.editorKind } != nil
                     if trustAfter != .asObserved { turn.unconfirmedEditor = nil }
                     touchedPhone = true
+                    if isStateChanging { mutatedScreenSinceLook = true }
+                    if Self.isNonKeyMutation(action, on: observation) { turn.lastBatchHadNonKeyMutation = true }
                     lastBatchActionWasTap = action.isTap
                     if case .swipe = action { lastBatchActionWasSwipe = true } else { lastBatchActionWasSwipe = false }
                     trust = trustAfter
@@ -1003,7 +1078,7 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .confirm, .type, .clearText, .enter, .openURL:
+        case .done, .say, .plan, .note, .needHelp, .confirm, .type, .clearText, .enter, .openURL:
             return true
         case .wait, .swipe, .home:
             return false
@@ -1019,6 +1094,66 @@ public actor AgentLoop {
             guard let target = observation.target(of: action) else { return false }
             return Transcript.endsInside(heard, name: target.label)
         }
+    }
+
+    private static func isStateChangingAction(_ action: Action, on observation: Observation) -> Bool {
+        switch action {
+        case .tap(let index):
+            return observation.element(index)?.isKey != true
+        case .tapPoint(let x, let y):
+            return !observation.isOnKeypad(x: x, y: y)
+        case .tapText, .scrollToText, .doubleTap, .longPress, .enter, .openURL:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isNonKeyMutation(_ action: Action, on observation: Observation) -> Bool {
+        switch action {
+        case .tap(let index):
+            return observation.element(index)?.isKey != true
+        case .tapPoint(let x, let y):
+            return !observation.isOnKeypad(x: x, y: y)
+        case .tapText, .scrollToText, .doubleTap, .longPress, .enter, .openURL, .swipe, .home:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Lightweight tree-only verification look performed when the model emits `done` in the same
+    /// batch right after a state-changing action.
+    private func verifyAfterMutation() async throws -> Observation {
+        if unsettledSince != nil && !lastTouchDrewItsScreen {
+            try await clock.sleep(seconds: 0.18)
+            try Task.checkCancellation()
+        }
+        let checked = try await onPhone { try await self.phone.observe(includeImage: false) }
+        unsettledSince = nil
+        return checked
+    }
+
+    /// Pauses the active turn for human intervention (Face ID, CAPTCHA, SMS code) until
+    /// `resumeFromHelp()` is called or the task is cancelled.
+    private func waitForUserHelp(reason: String) async throws {
+        try Task.checkCancellation()
+        isWaitingForHelp = true
+        emit(.waitingForHelp(reason))
+        let resumed = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled || !isWaitingForHelp {
+                    continuation.resume(returning: false)
+                } else {
+                    helpWaiter = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelHelpWaiter() }
+        }
+        isWaitingForHelp = false
+        try Task.checkCancellation()
+        guard resumed else { throw CancellationError() }
     }
 
     /// Records when the sentence a turn started early on ended, once it has.
@@ -1089,9 +1224,11 @@ public actor AgentLoop {
     private func recordSessionMemory(for turn: Turn) {
         let steps: [CompletedStep]
         let recordedInstruction: String
+        let notes: [String]
         if let current = assignment, current.id == turn.assignmentID {
             let startIndex = min(turn.historyStartIndex, current.history.count)
             steps = Array(current.history[startIndex...])
+            notes = current.scratchpad
             assignment?.recordedHistoryCount = current.history.count
             if turn.historyStartIndex == 0 {
                 recordedInstruction = current.instruction
@@ -1100,6 +1237,7 @@ public actor AgentLoop {
             }
         } else {
             steps = []
+            notes = []
             recordedInstruction = ([turn.heard] + turn.deliveredMessages).joined(separator: "\n")
         }
         let outcomeText: String
@@ -1116,7 +1254,8 @@ public actor AgentLoop {
             appBundleID: turn.lastAppBundleID,
             steps: steps,
             answer: turn.answer,
-            outcome: outcomeText
+            outcome: outcomeText,
+            notes: notes
         ))
     }
 
@@ -1451,6 +1590,10 @@ private struct Assignment {
     var history: [CompletedStep] = []
     /// Rolled-up summaries of steps compacted out of `history` during ultra-long unlimited tasks.
     var archivedTaskSummaries: [String] = []
+    /// Active multi-step checklist set by `plan "..."`, pinned near the top of prompts.
+    var activePlan = ""
+    /// Persistent working scratchpad populated by `note "..."` and script `collect`, never pruned.
+    var scratchpad: [String] = []
     /// Number of steps already recorded into `SessionMemory` from earlier finished turns on this assignment.
     var recordedHistoryCount = 0
     /// Finished user utterances captured in parallel while a turn on this assignment is active.
@@ -1460,6 +1603,15 @@ private struct Assignment {
 
     /// What the user asked for, with corrections on new lines.
     var instruction: String { earlier.isEmpty ? spoken : earlier + "\n" + spoken }
+
+    mutating func appendNote(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !scratchpad.contains(cleaned) else { return }
+        scratchpad.append(cleaned)
+        if scratchpad.count > 40 {
+            scratchpad.removeFirst(scratchpad.count - 40)
+        }
+    }
 
     func acceptsCorrection(at time: Date, window: TimeInterval) -> Bool {
         guard let endedAt else { return true }
@@ -1497,6 +1649,12 @@ private struct Turn: Sendable {
     var isDone = false
     /// When `true`, forces attaching a screenshot on the next cloud model call even in `.onDemand`/`.textOnly` mode.
     var forceScreenshotNextLook = false
+    /// Consecutive batches whose mutating actions left screen controls unchanged.
+    var unchangedScreenStreak = 0
+    /// Whether the current batch performed at least one non-key mutating phone action.
+    var lastBatchHadNonKeyMutation = false
+    /// One-shot hint passed in `ModelRequest.recoveryHint` when stuck or verification failed.
+    var pendingRecoveryHint = ""
 }
 
 /// A look at the screen taken while the user was still speaking.

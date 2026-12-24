@@ -29,7 +29,11 @@ public struct ActionLineParser: Sendable {
         return Self.actions(onLine: pending[...])
     }
 
-    private static let keywords = ["tap", "type", "enter", "swipe", "home", "open", "wait", "confirm", "say", "done"]
+    private static let keywords: Set<String> = [
+        "tap", "tap_xy", "tap_text", "scroll_to_text", "double_tap", "long_press",
+        "clear_text", "type", "enter", "swipe", "home", "open", "open_url", "wait",
+        "plan", "note", "need_help", "confirm", "say", "done",
+    ]
 
     /// The actions on `line`: the pieces of a split line when there are two or more and every
     /// one parses, or else the line read as one action, or none.
@@ -73,13 +77,13 @@ public struct ActionLineParser: Sendable {
 
     private static func carriesText(_ action: Action) -> Bool {
         switch action {
-        case .type, .say, .open, .confirm, .done: true
+        case .type, .say, .open, .openURL, .tapText, .scrollToText, .plan, .note, .needHelp, .confirm, .done: true
         default: false
         }
     }
 
     private static func startsWithKeyword(_ text: Substring) -> Bool {
-        let word = text.prefix { $0.isLetter }.lowercased()
+        let word = text.prefix { $0.isLetter || $0 == "_" }.lowercased()
         return keywords.contains(word)
     }
 }

@@ -285,18 +285,30 @@ final class ReplyAlertTests: XCTestCase {
         XCTAssertFalse(decoded.isReply)
         XCTAssertEqual(decoded.replySequence, 0)
         XCTAssertFalse(decoded.isMicMuted)
+        XCTAssertFalse(decoded.needsHelp)
 
         let muted = StardiveActivityAttributes.ContentState(
             phase: .acting,
             label: "点击中",
             heard: "打开美团",
-            isMicMuted: true
+            isMicMuted: true,
+            needsHelp: true
         )
         let roundTripped = try JSONDecoder().decode(
             StardiveActivityAttributes.ContentState.self,
             from: JSONEncoder().encode(muted)
         )
         XCTAssertTrue(roundTripped.isMicMuted)
+        XCTAssertTrue(roundTripped.needsHelp)
+
+        let helpAlert = IslandController.resolveAlert(
+            wanted: muted,
+            shown: decoded,
+            pendingReply: nil,
+            lastAlertedReplySequence: 0,
+            alertsOnReply: false
+        )
+        XCTAssertEqual(helpAlert.decision?.kind, .help)
     }
 
     func testAutoMuteWhileActingDefaultsOffAndPersists() {
