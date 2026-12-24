@@ -169,4 +169,100 @@ final class ElementListSettlingTests: XCTestCase {
         XCTAssertEqual(recovered.elements, Screens.maps.elements)
         XCTAssertEqual(blankClock.now().timeIntervalSince(blankStart), 0.50, accuracy: 0.001)
     }
+
+    func testAdaptiveSettlingDoesOneObserveWhenScreenChangedAndRetriesOnceWhenUnchangedOrEmpty() async throws {
+        // 1. Screen changed from `previous` -> returns after 1 observe (0.16s).
+        let changedPhone = FakePhone(screen: Screens.maps)
+        let changedClock = TestClock()
+        let changedStart = changedClock.now()
+        let firstLook = try await AdaptiveSettling(initialDelay: 0.16, retryDelay: 0.24)
+            .settledLook(after: Screens.home, phone: changedPhone, clock: changedClock)
+        XCTAssertEqual(changedPhone.looks.values, [true])
+        XCTAssertEqual(firstLook.elements, Screens.maps.elements)
+        XCTAssertEqual(changedClock.now().timeIntervalSince(changedStart), 0.16, accuracy: 0.001)
+
+        // 2. Screen identical to `previous` (same app, keyboard state, and controls) -> sleeps retryDelay and observes once more (0.40s total).
+        let beforeScreen = Observation(jpeg: Data([1]), width: 402, height: 874, elements: a, appBundleID: "com.example.app", keyboardVisible: false)
+        let afterScreen = Observation(jpeg: Data([2]), width: 402, height: 874, elements: b, appBundleID: "com.example.app", keyboardVisible: false)
+        let unchangedPhone = FakePhone(screen: afterScreen)
+        let unchangedClock = TestClock()
+        let unchangedStart = unchangedClock.now()
+        unchangedPhone.queue(elements: [a])
+        let secondLook = try await AdaptiveSettling(initialDelay: 0.16, retryDelay: 0.24)
+            .settledLook(after: beforeScreen, phone: unchangedPhone, clock: unchangedClock)
+        XCTAssertEqual(unchangedPhone.looks.values, [true, true])
+        XCTAssertEqual(secondLook.elements, b)
+        XCTAssertEqual(unchangedClock.now().timeIntervalSince(unchangedStart), 0.40, accuracy: 0.001)
+
+        // 3. Empty screen -> sleeps retryDelay and observes once more.
+        let emptyPhone = FakePhone(screen: Screens.maps)
+        let emptyClock = TestClock()
+        let emptyStart = emptyClock.now()
+        emptyPhone.queue(elements: [[]])
+        let thirdLook = try await AdaptiveSettling(initialDelay: 0.16, retryDelay: 0.24)
+            .settledLook(after: Screens.home, phone: emptyPhone, clock: emptyClock)
+        XCTAssertEqual(emptyPhone.looks.values, [true, true])
+        XCTAssertEqual(thirdLook.elements, Screens.maps.elements)
+        XCTAssertEqual(emptyClock.now().timeIntervalSince(emptyStart), 0.40, accuracy: 0.001)
+    }
+
+    func testAdjacentTypeAndSafeEnterFuseIntoSingleTypeAndSubmitCall() async throws {
+        final class FusionPhone: PhoneControl, @unchecked Sendable {
+            private let lock = NSLock()
+            private let screen: Observation
+            private(set) var singleActions: [Action] = []
+            private(set) var typeAndSubmits: [String] = []
+
+            init(screen: Observation) { self.screen = screen }
+
+            func observe(includeImage: Bool) async throws -> Observation { screen }
+
+            func perform(_ action: Action, decidedFrom observation: Observation) async throws {
+                lock.withLock { singleActions.append(action) }
+            }
+
+            func perform(typeAndSubmit text: String, decidedFrom observation: Observation) async throws {
+                lock.withLock { typeAndSubmits.append(text) }
+            }
+        }
+
+        let searchScreen = Observation(
+            jpeg: Data([1]),
+            width: 402,
+            height: 874,
+            elements: [
+                ScreenElement(index: 1, kind: "SearchField", label: "搜索", x: 16, y: 100, width: 370, height: 44),
+            ],
+            appBundleID: "com.meituan.imeituan",
+            keyboardVisible: true
+        )
+        let phone = FusionPhone(screen: searchScreen)
+        let model = FakeModel()
+        let clock = TestClock()
+        model.reply(.type(text: "麻辣烫"), .enter, .done(summary: "已搜索"))
+
+        let loop = AgentLoop(
+            phone: phone,
+            model: model,
+            config: AgentLoopConfig(
+                outcomePause: 0,
+                settling: AdaptiveSettling(initialDelay: 0, retryDelay: 0),
+                startsWhileSpeaking: false,
+                tapGatherPause: 0.02
+            ),
+            clock: clock
+        )
+        let metricsTask = Task { () -> TaskMetrics? in
+            for await m in loop.metrics { return m }
+            return nil
+        }
+
+        await loop.handle(utterance: "搜索麻辣烫")
+        let metrics = await metricsTask.value
+
+        XCTAssertEqual(phone.typeAndSubmits, ["麻辣烫"])
+        XCTAssertTrue(phone.singleActions.isEmpty, "type + enter should fuse into a single typeAndSubmit call")
+        XCTAssertEqual(metrics?.actions, 2)
+        XCTAssertEqual(metrics?.outcome, .done)
+    }
 }

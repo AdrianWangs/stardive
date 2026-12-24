@@ -148,7 +148,7 @@ public struct AgentLoopConfig: Sendable {
         maxEarlyModelCalls: Int = 8,
         earlyLookLifetime: TimeInterval = 2,
         maxTapsTogether: Int = 8,
-        tapGatherPause: TimeInterval = 0.04,
+        tapGatherPause: TimeInterval = 0.02,
         interruptsOnSpeech: Bool = true,
         steersImmediatelyOnSpeech: Bool = false,
         preservesMemoryOnScroll: Bool = false,

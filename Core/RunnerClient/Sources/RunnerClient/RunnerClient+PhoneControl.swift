@@ -23,7 +23,7 @@ extension RunnerClient: PhoneControl {
         var params: [String: JSONValue] = ["include_image": .bool(includeImage)]
         if includeImage {
             params["scale"] = 1
-            params["quality"] = 0.42
+            params["quality"] = 0.34
         }
         let reply = try await call("observe", params)
         guard let source = reply["source"]?.stringValue else {
@@ -192,7 +192,7 @@ extension RunnerClient: PhoneControl {
     }
 
     private func screenshot() async throws -> (jpeg: Data, width: Double?, height: Double?) {
-        let shot = try await call("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.5])
+        let shot = try await call("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.38])
         guard let encoded = shot["data"]?.stringValue, let jpeg = Data(base64Encoded: encoded) else {
             throw RunnerError.invalidResponse("screenshot returned no base64 image data")
         }
@@ -205,6 +205,11 @@ extension RunnerClient: PhoneControl {
     ///   `RunnerError.notAPhoneAction` for anything that is not a tap, before any tap is sent.
     public func perform(taps: [Action], decidedFrom observation: Observation) async throws {
         try await tap(try taps.map { try point(of: $0, in: observation) })
+    }
+
+    /// Types `text` and presses Return/Search/Send in a single RPC round trip.
+    public func perform(typeAndSubmit text: String, decidedFrom observation: Observation) async throws {
+        _ = try await call("type", ["text": .string(text), "submit": true, "check_existing": false, "settle": false])
     }
 
     /// Where a tap lands: the centre of the element's listed (on-screen) frame, or the point given.
@@ -230,7 +235,13 @@ extension RunnerClient: PhoneControl {
         guard !points.isEmpty else { return }
         if !lacksTapPoints {
             do {
-                _ = try await call("tap_points", ["points": .array(points.map { .array([.number($0.x), .number($0.y)]) })])
+                var params: [String: JSONValue] = [
+                    "points": .array(points.map { .array([.number($0.x), .number($0.y)]) })
+                ]
+                if points.count > 1 {
+                    params["gap"] = 0.055
+                }
+                _ = try await call("tap_points", params)
                 return
             } catch RunnerError.rpc(code: Self.methodNotFound, message: _) {
                 lacksTapPoints = true
@@ -245,15 +256,37 @@ extension RunnerClient: PhoneControl {
     private static let methodNotFound = -32601
 
     private func swipe(_ direction: SwipeDirection, width: Double, height: Double) async throws {
+        let effectiveWidth: Double
+        let effectiveHeight: Double
+        if width > 0, height > 0 {
+            effectiveWidth = width
+            effectiveHeight = height
+        } else {
+            let resolved = try await self.screen(root: nil)
+            effectiveWidth = resolved.width
+            effectiveHeight = resolved.height
+        }
         switch direction {
         case .up:
-            _ = try await call("page", ["direction": "down", "settle": false])
+            _ = try await call("swipe", [
+                "direction": "up",
+                "x": .number(effectiveWidth / 2),
+                "y": .number(effectiveHeight * 0.78),
+                "distance": .number(effectiveHeight * 0.56),
+                "settle": false,
+            ])
         case .down:
-            _ = try await call("page", ["direction": "up", "settle": false])
+            _ = try await call("swipe", [
+                "direction": "down",
+                "x": .number(effectiveWidth / 2),
+                "y": .number(effectiveHeight * 0.24),
+                "distance": .number(effectiveHeight * 0.56),
+                "settle": false,
+            ])
         case .left, .right:
-            let startX = direction == .left ? width * 0.8 : width * 0.2
+            let startX = direction == .left ? effectiveWidth * 0.8 : effectiveWidth * 0.2
             _ = try await call("swipe", ["direction": .string(direction.rawValue), "x": .number(startX),
-                                         "y": .number(height / 2), "distance": .number(width * 0.6),
+                                         "y": .number(effectiveHeight / 2), "distance": .number(effectiveWidth * 0.6),
                                          "settle": false])
         }
     }

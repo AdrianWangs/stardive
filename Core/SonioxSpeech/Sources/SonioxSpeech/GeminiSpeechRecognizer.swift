@@ -40,9 +40,9 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
 
         public init(
             startOfSpeechSensitivity: StartSensitivity = .high,
-            endOfSpeechSensitivity: EndSensitivity = .high,
+            endOfSpeechSensitivity: EndSensitivity = .low,
             prefixPaddingMs: Int = 240,
-            silenceDurationMs: Int = 380
+            silenceDurationMs: Int = 650
         ) {
             self.startOfSpeechSensitivity = startOfSpeechSensitivity
             self.endOfSpeechSensitivity = endOfSpeechSensitivity
@@ -97,8 +97,9 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
     private var flushTask: Task<Void, Never>?
     private var started = false
     private var stopped = false
-    private var committedText = ""
-    private var interimText = ""
+    private var turnCommitted = ""
+    private var turnInterim = ""
+    private var flushedCharCount = 0
 
     public init(
         apiKey: String,
@@ -113,7 +114,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
             languageCodes: languageCodes,
             customVocabulary: customVocabulary,
             activityDetection: activityDetection,
-            flushDelay: .milliseconds(320),
+            flushDelay: .milliseconds(950),
             session: URLSession(configuration: .ephemeral),
             makeSocket: { URLSessionSonioxSocket(request: $0) }
         )
@@ -125,7 +126,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         languageCodes: [String] = [],
         customVocabulary: [String] = [],
         activityDetection: ActivityDetectionConfig = .default,
-        flushDelay: Duration = .milliseconds(320),
+        flushDelay: Duration = .milliseconds(950),
         session: URLSession,
         makeSocket: @escaping @Sendable (URLRequest) -> any SonioxSocket
     ) {
@@ -212,6 +213,9 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         stopped = true
         flushTask?.cancel()
         flushTask = nil
+        turnCommitted = ""
+        turnInterim = ""
+        flushedCharCount = 0
         input.finish()
         workers.forEach { $0.cancel() }
         workers = []
@@ -316,25 +320,25 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
 
         var changed = false
         if let text = content.inputTranscription?.text, !text.isEmpty {
-            committedText = Self.mergeChunk(committedText, incoming: text)
-            interimText = ""
+            turnCommitted = Self.mergeChunk(turnCommitted, incoming: text)
+            turnInterim = ""
             changed = true
         }
         if let interim = content.interimInputTranscription?.text, !interim.isEmpty {
-            interimText = interim
+            turnInterim = interim
             changed = true
         }
 
         if changed {
-            let combined = Self.combined(committed: committedText, interim: interimText)
-            if !combined.isEmpty {
-                output.yield(.partial(combined))
+            let unflushed = unflushedTranscript()
+            if !unflushed.isEmpty {
+                output.yield(.partial(unflushed))
                 scheduleSilenceFlush()
             }
         }
 
         if content.turnComplete == true {
-            flushUtterance()
+            flushUtterance(endOfTurn: true)
         }
     }
 
@@ -344,18 +348,42 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await self?.flushUtterance()
+            await self?.flushUtterance(endOfTurn: false)
         }
     }
 
-    private func flushUtterance() {
+    private func flushUtterance(endOfTurn: Bool = false) {
         flushTask?.cancel()
         flushTask = nil
-        let final = Self.combined(committed: committedText, interim: interimText)
-        committedText = ""
-        interimText = ""
-        guard !stopped, !final.isEmpty else { return }
-        output.yield(.utterance(final))
+        let full = Self.combined(committed: turnCommitted, interim: turnInterim)
+        let toEmit = unflushedTranscript()
+        if endOfTurn {
+            turnCommitted = ""
+            turnInterim = ""
+            flushedCharCount = 0
+        } else {
+            flushedCharCount = full.count
+        }
+        guard !stopped, !toEmit.isEmpty else { return }
+        output.yield(.utterance(toEmit))
+    }
+
+    /// Returns only the part of the current server turn that has not yet been emitted as an
+    /// `.utterance`, stripping leading punctuation/whitespace left over from a mid-turn pause.
+    private func unflushedTranscript() -> String {
+        let full = Self.combined(committed: turnCommitted, interim: turnInterim)
+        guard flushedCharCount > 0 else { return full }
+        guard full.count > flushedCharCount else { return "" }
+        let suffix = String(full.dropFirst(flushedCharCount))
+        return Self.trimLeadingSeparators(suffix)
+    }
+
+    private static func trimLeadingSeparators(_ text: String) -> String {
+        var view = text[...]
+        while let first = view.first, "，,。.、；;:： \t\n".contains(first) {
+            view = view.dropFirst()
+        }
+        return String(view).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Handles both incremental delta chunks ("打开", "微信") and cumulative chunks ("打开", "打开微信").

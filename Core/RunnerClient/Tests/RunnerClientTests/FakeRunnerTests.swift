@@ -11,7 +11,13 @@ final class FakeRunnerTests: XCTestCase {
 
     /// The parameters of a tap_points call for these [x, y] pairs.
     private func tapPoints(_ points: [Double]...) -> [String: JSONValue] {
-        ["points": .array(points.map { .array($0.map(JSONValue.number)) })]
+        var params: [String: JSONValue] = [
+            "points": .array(points.map { .array($0.map(JSONValue.number)) })
+        ]
+        if points.count > 1 {
+            params["gap"] = 0.055
+        }
+        return params
     }
 
     // MARK: - perform
@@ -24,7 +30,11 @@ final class FakeRunnerTests: XCTestCase {
                                  .swipe(.up), .swipe(.down), .swipe(.left), .swipe(.right), .home, .wait(seconds: 0)]
         for action in actions { try await client.perform(action, decidedFrom: calculator) }
 
-        // Left and right swipe across the middle, over 60% of the width, starting where the finger can travel.
+        // Vertical and horizontal swipes use direct `swipe` (zero accessibility tree walks).
+        let swipeUp: [String: JSONValue] = ["direction": "up", "x": .number(440 / 2), "y": .number(956 * 0.78),
+                                            "distance": .number(956 * 0.56), "settle": false]
+        let swipeDown: [String: JSONValue] = ["direction": "down", "x": .number(440 / 2), "y": .number(956 * 0.24),
+                                              "distance": .number(956 * 0.56), "settle": false]
         let swipeLeft: [String: JSONValue] = ["direction": "left", "x": .number(440 * 0.8), "y": 478,
                                               "distance": .number(440 * 0.6), "settle": false]
         let swipeRight: [String: JSONValue] = ["direction": "right", "x": .number(440 * 0.2), "y": 478,
@@ -34,13 +44,22 @@ final class FakeRunnerTests: XCTestCase {
             .init("tap_points", tapPoints([10.5, 20])),
             .init("type", ["text": "pizza", "check_existing": false, "settle": false]),
             .init("type", ["text": "", "submit": true, "settle": false]),
-            .init("page", ["direction": "down", "settle": false]),
-            .init("page", ["direction": "up", "settle": false]),
+            .init("swipe", swipeUp),
+            .init("swipe", swipeDown),
             .init("swipe", swipeLeft),
             .init("swipe", swipeRight),
             .init("home"),
         ]
         XCTAssertEqual(runner.calls, expected)
+    }
+
+    func testTypeAndSubmitSendsSingleCombinedRPC() async throws {
+        let runner = try await FakeRunner { _ in .result(["message": "ok"]) }
+        defer { runner.stop() }
+        try await runner.client().perform(typeAndSubmit: "麻辣烫", decidedFrom: calculator)
+        XCTAssertEqual(runner.calls, [
+            .init("type", ["text": "麻辣烫", "submit": true, "check_existing": false, "settle": false]),
+        ])
     }
 
     func testSeveralTapsGoInOneRunnerCall() async throws {
@@ -280,7 +299,7 @@ final class FakeRunnerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(seen.capturedAt, sentAfter)
         XCTAssertEqual(runner.calls.sorted { $0.method < $1.method }, [
             .init("page_source", ["visible_only": true]),
-            .init("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.5]),
+            .init("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.38]),
         ])
     }
 

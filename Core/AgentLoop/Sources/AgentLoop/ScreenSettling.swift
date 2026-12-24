@@ -12,12 +12,21 @@ public protocol ScreenSettling: Sendable {
     /// `waitUntilSettled` and then looks; a strategy that can make the look part of the waiting
     /// saves a round trip to the phone.
     func settledLook(phone: any PhoneControl, clock: any AgentClock) async throws -> Observation
+
+    /// Returns a look at the settled screen given the `previous` observation before the action,
+    /// allowing adaptive strategies to return immediately in a single `observe` once the screen
+    /// has visibly changed.
+    func settledLook(after previous: Observation?, phone: any PhoneControl, clock: any AgentClock) async throws -> Observation
 }
 
 extension ScreenSettling {
     public func settledLook(phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
         try await waitUntilSettled(phone: phone, clock: clock)
         return try await phone.observe(includeImage: true)
+    }
+
+    public func settledLook(after previous: Observation?, phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
+        try await settledLook(phone: phone, clock: clock)
     }
 }
 
@@ -149,6 +158,48 @@ public struct SinglePassSettling: ScreenSettling {
         if !first.elements.isEmpty || retryDelay <= 0 {
             return first
         }
+        try await clock.sleep(seconds: retryDelay)
+        return try await phone.observe(includeImage: true)
+    }
+}
+
+/// Adaptive 1-or-2-pass settling optimized for iOS XCUITest IPC latency:
+/// sleeps a short `initialDelay` (default 160ms), then takes ONE `observe(includeImage: true)`.
+/// - If elements are present and the screen changed from `previous` (new app, keyboard state, or
+///   controls) — or if `previous` is nil — returns immediately in 1 observe call (~600–900ms faster
+///   than polling 3+ accessibility trees).
+/// - If the screen is still identical to `previous` or returned zero elements (slow transition /
+///   network spinner), waits `retryDelay` (default 240ms) and takes 1 retry observation.
+public struct AdaptiveSettling: ScreenSettling {
+    public var initialDelay: TimeInterval
+    public var retryDelay: TimeInterval
+
+    public init(initialDelay: TimeInterval = 0.16, retryDelay: TimeInterval = 0.24) {
+        self.initialDelay = initialDelay
+        self.retryDelay = retryDelay
+    }
+
+    public func waitUntilSettled(phone: any PhoneControl, clock: any AgentClock) async throws {
+        if initialDelay > 0 { try await clock.sleep(seconds: initialDelay) }
+    }
+
+    public func settledLook(phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
+        try await settledLook(after: nil, phone: phone, clock: clock)
+    }
+
+    public func settledLook(after previous: Observation?, phone: any PhoneControl, clock: any AgentClock) async throws -> Observation {
+        if initialDelay > 0 { try await clock.sleep(seconds: initialDelay) }
+        let first = try await phone.observe(includeImage: true)
+        if !first.elements.isEmpty {
+            guard let previous else { return first }
+            let changed = first.appBundleID != previous.appBundleID
+                || first.keyboardVisible != previous.keyboardVisible
+                || !first.sameControls(as: previous)
+            if changed {
+                return first
+            }
+        }
+        guard retryDelay > 0 else { return first }
         try await clock.sleep(seconds: retryDelay)
         return try await phone.observe(includeImage: true)
     }

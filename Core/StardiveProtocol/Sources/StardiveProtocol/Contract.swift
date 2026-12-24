@@ -174,12 +174,21 @@ public protocol PhoneControl: Sendable {
     /// them in one go does: that costs little more than one tap. Either all are sent or, when
     /// this throws, it is unknown how many were.
     func perform(taps: [Action], decidedFrom observation: Observation) async throws
+
+    /// Types `text` and submits (Return / Search / Send) in one runner call when supported.
+    func perform(typeAndSubmit text: String, decidedFrom observation: Observation) async throws
 }
 
 public extension PhoneControl {
     /// One at a time, for a phone with no faster way.
     func perform(taps: [Action], decidedFrom observation: Observation) async throws {
         for tap in taps { try await perform(tap, decidedFrom: observation) }
+    }
+
+    /// Two calls for a phone with no combined type+submit path.
+    func perform(typeAndSubmit text: String, decidedFrom observation: Observation) async throws {
+        try await perform(.type(text: text), decidedFrom: observation)
+        try await perform(.enter, decidedFrom: observation)
     }
 }
 

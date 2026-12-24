@@ -24,7 +24,7 @@ final class SpeechPipeline {
     var onUtterance: ((String) -> Void)?
 
     /// Seconds without a transcript change that end an utterance.
-    var endpointSilence: TimeInterval = 0.5
+    var endpointSilence: TimeInterval = 0.8
 
     private let recognizer: SFSpeechRecognizer?
     private let lock = NSLock()

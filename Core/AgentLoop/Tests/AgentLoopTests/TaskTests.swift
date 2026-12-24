@@ -61,7 +61,6 @@ final class TaskTests: XCTestCase {
             "thinking Thinking|find coffee in Maps",
             "acting Tapping|find coffee in Maps",
             "acting Typing|find coffee in Maps",
-            "acting Entering|find coffee in Maps",
             "thinking Thinking|find coffee in Maps",
             "done Done|Searched for coffee",
             "listening Listening",

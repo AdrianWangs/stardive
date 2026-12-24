@@ -617,7 +617,7 @@ public actor AgentLoop {
                 observation = try await observeAfterLaunch(forceScreenshot: turn.forceScreenshotNextLook)
                 unsettledSince = nil
             case .lookAgain(afterTouching: true):
-                observation = try await settledLook(forceScreenshot: turn.forceScreenshotNextLook)
+                observation = try await settledLook(after: before, forceScreenshot: turn.forceScreenshotNextLook)
             }
             if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
             if turn.metrics.actions > performed {
@@ -663,14 +663,14 @@ public actor AgentLoop {
     }
 
     /// Waits for the screen to stop changing and returns a look at it.
-    private func settledLook(forceScreenshot: Bool = false) async throws -> Observation {
+    private func settledLook(after previous: Observation? = nil, forceScreenshot: Bool = false) async throws -> Observation {
         let look: Observation
         if config.visionPolicy == .textOnly && !forceScreenshot {
             try await settle()
             look = try await observeScreen(forceScreenshot: false)
         } else {
             look = try await onPhone {
-                try await self.config.settling.settledLook(phone: self.phone, clock: self.clock)
+                try await self.config.settling.settledLook(after: previous, phone: self.phone, clock: self.clock)
             }
             unsettledSince = nil
         }
@@ -1189,6 +1189,36 @@ public actor AgentLoop {
                         try await confirmRisk(risk)
                     }
                     announcedRisk = nil
+                    // Fuse adjacent `.type(text:)` + safe `.enter` into a single `type(submit: true)` RPC.
+                    if case .type(let text) = action,
+                       heardThen == nil,
+                       !hasPendingUserMessages(for: turn.assignmentID),
+                       (config.maxActions <= 0 || turn.metrics.actions + 1 < config.maxActions) {
+                        if config.tapGatherPause > 0 {
+                            await reply.waitForArrival(upTo: config.tapGatherPause)
+                            try Task.checkCancellation()
+                        }
+                        if reply.takeArrivedAction(where: { next in
+                            guard case .enter = next else { return false }
+                            return RiskGate.risk(of: .enter, in: observation) == nil
+                        }) != nil {
+                            preMutationObservation = observation
+                            emit(.acting(action, detail: heard(in: turn)))
+                            try await performTypeAndSubmit(text, decidedFrom: observation, turn: &turn)
+                            expectsEditor = false
+                            turn.unconfirmedEditor = nil
+                            touchedPhone = true
+                            mutatedScreenSinceLook = true
+                            turn.lastBatchHadNonKeyMutation = true
+                            lastBatchActionWasTap = false
+                            lastBatchActionWasSwipe = false
+                            trust = .unknown
+                            if hasPendingUserMessages(for: turn.assignmentID) {
+                                return .lookAgain(afterTouching: true)
+                            }
+                            continue
+                        }
+                    }
                     // Taps that follow in the same reply go to the phone with this one, as
                     // long as each would have been performed anyway: see `tapsTogether`.
                     var together = [action]
@@ -1619,6 +1649,32 @@ public actor AgentLoop {
         }
         for action in actions { record(CompletedStep(action: action, target: target(action)), for: turn.assignmentID) }
         turn.metrics.actions += actions.count
+        if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
+        try Task.checkCancellation()
+    }
+
+    /// Sends adjacent `.type(text:)` + `.enter` in one combined `type(submit: true)` runner call
+    /// while recording both steps in history and metrics.
+    private func performTypeAndSubmit(_ text: String, decidedFrom observation: Observation, turn: inout Turn) async throws {
+        do {
+            try await phone.perform(typeAndSubmit: text, decidedFrom: observation)
+        } catch {
+            if Task.isCancelled {
+                unsettledSince = clock.now()
+                record(CompletedStep(action: .type(text: text), outcome: "interrupted; it may not have happened"), for: turn.assignmentID)
+                record(CompletedStep(action: .enter, outcome: "interrupted; it may not have happened"), for: turn.assignmentID)
+                throw CancellationError()
+            }
+            let failure = TaskFailure.phone(TaskFailure.describe(error))
+            record(CompletedStep(action: .type(text: text), outcome: "failed: \(failure.detail)"), for: turn.assignmentID)
+            record(CompletedStep(action: .enter, outcome: "failed: \(failure.detail)"), for: turn.assignmentID)
+            throw failure
+        }
+        unsettledSince = clock.now()
+        lastTouchDrewItsScreen = false
+        record(CompletedStep(action: .type(text: text)), for: turn.assignmentID)
+        record(CompletedStep(action: .enter), for: turn.assignmentID)
+        turn.metrics.actions += 2
         if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
         try Task.checkCancellation()
     }

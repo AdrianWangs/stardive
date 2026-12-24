@@ -36,7 +36,7 @@ final class SessionController: ObservableObject {
     enum PreferenceKey {
         static let parallelListening = "parallelListening"
         static let speechDuringTaskMode = "speechDuringTaskMode"
-        static let earlyStartWhileSpeaking = "earlyStartWhileSpeaking"
+        static let earlyStartWhileSpeaking = "earlyStartWhileSpeakingV2"
         static let skipActionCountdowns = "skipActionCountdowns"
         static let keepScreenAwake = "keepScreenAwake"
         static let replyAlertMode = "replyAlertMode"
@@ -509,12 +509,8 @@ final class SessionController: ObservableObject {
         var config = AgentLoopConfig()
         config.maxActions = stepLimit.rawValue
         config.maxModelCalls = stepLimit.rawValue
-        config.settling = ElementListSettling(
-            timeout: 0.90,
-            pollInterval: 0.15,
-            lightweightPolling: true,
-            ignoreTransientDigits: true
-        )
+        config.settling = AdaptiveSettling(initialDelay: 0.16, retryDelay: 0.24)
+        config.tapGatherPause = 0.02
         config.glanceFreshness = 1.5
         config.tapFreshness = 6.0
         config.visionPolicy = visionPolicy
@@ -537,7 +533,7 @@ final class SessionController: ObservableObject {
             config.interruptsOnSpeech = true
             config.startsWhileSpeaking = earlyStartWhileSpeaking
         }
-        config.correctionWindow = 60
+        config.correctionWindow = 5
         config.preservesMemoryOnScroll = true
         config.sessionMemoryMaxTurns = 24
         config.sessionMemoryMaxChars = 3600

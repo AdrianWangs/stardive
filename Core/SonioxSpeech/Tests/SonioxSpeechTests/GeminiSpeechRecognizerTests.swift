@@ -81,9 +81,9 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         let aad = try XCTUnwrap(realtimeInputConfig["automaticActivityDetection"] as? [String: Any])
         XCTAssertEqual(aad["disabled"] as? Bool, false)
         XCTAssertEqual(aad["startOfSpeechSensitivity"] as? String, "START_SENSITIVITY_HIGH")
-        XCTAssertEqual(aad["endOfSpeechSensitivity"] as? String, "END_SENSITIVITY_HIGH")
+        XCTAssertEqual(aad["endOfSpeechSensitivity"] as? String, "END_SENSITIVITY_LOW")
         XCTAssertEqual(aad["prefixPaddingMs"] as? Int, 240)
-        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 380)
+        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 650)
 
         // Verify audio streaming uses modern `realtimeInput.audio` (not deprecated `mediaChunks`).
         recognizer.append(pcm16: Data([0x01, 0x02, 0x03, 0x04]))
@@ -164,6 +164,53 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         await recognizer.stop()
 
         XCTAssertEqual(events, [.partial("返回桌面"), .utterance("返回桌面")])
+    }
+
+    func testMidTurnSilenceFlushNeverDuplicatesFlushedPrefixOnLaterCumulativeChunks() async throws {
+        let socket = ScriptedSocket(messages: [#"{"setupComplete":{}}"#])
+        let recognizer = GeminiSpeechRecognizer(
+            apiKey: "AIzaTestKey",
+            model: .transcribeLive,
+            flushDelay: .milliseconds(80),
+            session: URLSession(configuration: .ephemeral),
+            makeSocket: { _ in socket }
+        )
+
+        try await recognizer.start(sampleRate: 16_000)
+
+        let collected = Task { () -> [SpeechEvent] in
+            var out: [SpeechEvent] = []
+            var utterances = 0
+            for await event in recognizer.events {
+                out.append(event)
+                if case .utterance = event {
+                    utterances += 1
+                    if utterances == 2 { break }
+                }
+            }
+            return out
+        }
+
+        // First half of sentence arrives and local silence debounce fires before server turnComplete.
+        socket.push(#"{"serverContent":{"inputTranscription":{"text":"帮我打开美团"}}}"#)
+        try await Task.sleep(for: .milliseconds(150))
+
+        // Second half arrives in the same server turn with cumulative text containing the first half.
+        socket.push(#"{"serverContent":{"inputTranscription":{"text":"帮我打开美团，点一份麻辣烫"},"turnComplete":true}}"#)
+        // A trailing turnComplete with no new text must never emit a duplicate utterance.
+        socket.push(#"{"serverContent":{"turnComplete":true}}"#)
+
+        let events = await collected.value
+        await recognizer.stop()
+
+        let emittedUtterances = events.compactMap { event -> String? in
+            if case .utterance(let text) = event { return text }
+            return nil
+        }
+        XCTAssertEqual(emittedUtterances, ["帮我打开美团", "点一份麻辣烫"])
+        XCTAssertTrue(events.contains(.partial("帮我打开美团")))
+        XCTAssertTrue(events.contains(.partial("点一份麻辣烫")))
+        XCTAssertFalse(events.contains(.partial("帮我打开美团，点一份麻辣烫")))
     }
 
     func testGeminiLiveLanguageCodesAndCustomVocabulary() throws {
