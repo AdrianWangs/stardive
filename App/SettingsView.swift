@@ -252,6 +252,19 @@ struct SettingsView: View {
                     Text("开启后，在 Siri Auto 前台进行语音会话期间将保持屏幕常亮，停止会话后自动恢复。切换到其他 App 后，系统会遵循该 App 或系统“自动锁定”设置。")
                 }
 
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("系统设置 → 操作按钮 → 快捷指令 → Siri Auto", systemImage: "button.vertical.left.press")
+                            .font(.subheadline.weight(.medium))
+                        Text("• 「启动 / 停止 Siri Auto 语音控制」：侧边键一键开关语音操控\n• 「向 Siri Auto 发送文字指令」：在任意 App 按下直接弹出系统文字框，输入后后台自动执行（免开麦、免切回主 App）\n• 「静音 / 恢复 Siri Auto 麦克风」：快速切换安静干活模式")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("侧边操作按钮（Action Button）")
+                }
+
                 Section("诊断信息") {
                     NavigationLink("最近点击记录") { RecentTapsView() }
                         .accessibilityIdentifier("recent-taps")

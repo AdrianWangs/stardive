@@ -92,6 +92,8 @@ final class DebugServer {
             }
         case ("POST", "/utterance"):
             await session.inject(utterance: String(decoding: request.body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        case ("POST", "/text"):
+            _ = await session.submitTextInstruction(String(decoding: request.body, as: UTF8.self))
         case ("POST", "/partial"):
             await session.inject(partial: String(decoding: request.body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         case ("POST", "/cancel"):

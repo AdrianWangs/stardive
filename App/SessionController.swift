@@ -799,6 +799,120 @@ final class SessionController: ObservableObject {
         await island.end()
     }
 
+    /// Action Button / Shortcuts entry: toggles a full voice session on or off.
+    func toggleVoiceSession() async {
+        if isRunning || isStarting {
+            await stop()
+        } else {
+            await start(listening: true)
+        }
+    }
+
+    /// Dispatches a text instruction immediately (from the in-app input bar or Action Button
+    /// `RunTextInstructionIntent`). If no session is running yet, starts a microphone-free
+    /// text-only session connected directly to iCTRL without requesting microphone permission.
+    @discardableResult
+    func submitTextInstruction(_ rawText: String) async -> String {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "请输入指令内容" }
+        guard await startTextOnlyIfNeeded(), let loop else {
+            return problem.isEmpty ? "无法启动文字执行会话，请检查模型配置与 iCTRL Runner 连接。" : problem
+        }
+        replyState.activeReply = nil
+        utterances.append(trimmed)
+        transcript.append(TranscriptEntry(role: .user, text: trimmed))
+        log.add("text command: \(trimmed)")
+        await dispatchUtterance(trimmed, to: loop)
+        return "已开始执行：\(trimmed)"
+    }
+
+    /// Connects iCTRL Runner and starts `AgentLoop` in text-only mode (no microphone permission,
+    /// no audio capture, no speech recognizer) if no session is currently active.
+    private func startTextOnlyIfNeeded() async -> Bool {
+        if isRunning, loop != nil { return true }
+        if let startup {
+            _ = try? await startup.value
+            return isRunning && loop != nil
+        }
+        guard canConfigure else { return false }
+
+        isStarting = true
+        updateIdleTimer()
+        defer {
+            startup = nil
+            isStarting = false
+            updateIdleTimer()
+        }
+        problem = ""
+        replyState = ReplyPresentationState()
+        lastTask = nil
+        isManuallyMuted = false
+        isAutoMuted = false
+        isTTSMuted = false
+        speechStreamPaused = false
+        isMicMuted = false
+        needsHelp = false
+        requiresManualApproval = false
+        sessionUsesSpeech = false
+        speechName = "text-only"
+        log.add("text-only session started (no microphone)")
+        phase = .thinking
+        label = "启动中"
+        heard = ""
+        island.alertsOnReply = replyAlertMode.alertsDynamicIsland
+
+        let startup = Task {
+            let model = try makeModel()
+            let plannerModel: (any ActionModel)? = dualModelEnabled
+                ? try makeModel(for: plannerChoice, namespace: "planner")
+                : nil
+            try Task.checkCancellation()
+            if replyAlertMode.postsNotificationBanner || riskConfirmationPreference == .manualApproval {
+                _ = await ReplyNotifier.shared.requestAuthorizationIfNeeded()
+                try Task.checkCancellation()
+            }
+            if UIApplication.shared.applicationState == .active {
+                await island.start(.init(phase: .thinking, label: "启动中", heard: ""))
+                try Task.checkCancellation()
+            }
+            let phone = try await connectRunner()
+            try Task.checkCancellation()
+            self.phone = phone
+            var config = Self.makeLoopConfig(
+                parallelListening: parallelListening,
+                earlyStartWhileSpeaking: false,
+                skipActionCountdowns: skipActionCountdowns,
+                userContext: userContext,
+                speechMode: speechDuringTaskMode,
+                stepLimit: stepLimit,
+                visionPolicy: visionPolicy,
+                riskConfirmationMode: riskConfirmationPreference.loopMode
+            )
+            config.plannerModel = plannerModel
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, plannerModel: plannerModel, config: config)
+            self.loop = loop
+            modelName = model.name
+            plannerModelName = plannerModel?.name ?? ""
+            follow(loop)
+        }
+        self.startup = startup
+        do {
+            try await startup.value
+            if startup.isCancelled { throw CancellationError() }
+        } catch {
+            if !startup.isCancelled { problem = describe(error) }
+            await teardown()
+            await island.end()
+            label = "待机"
+            return false
+        }
+
+        isRunning = true
+        updateIdleTimer()
+        startedAt = .now
+        return true
+    }
+
     /// Toggles "quiet work mode": pauses/resumes the speech recognition stream without cancelling
     /// any running `AgentLoop` task.
     func toggleMicMute() async {
@@ -1510,7 +1624,11 @@ final class SessionController: ObservableObject {
         guard isRunning else { return }
         let displayLabel: String
         if phase == .listening {
-            displayLabel = isMicMuted ? "已静音" : "聆听中"
+            if !sessionUsesSpeech {
+                displayLabel = "文字待命"
+            } else {
+                displayLabel = isMicMuted ? "已静音" : "聆听中"
+            }
         } else {
             displayLabel = label
         }
@@ -1538,7 +1656,16 @@ final class SessionController: ObservableObject {
         needsHelp: Bool = false,
         requiresManualApproval: Bool = false
     ) {
-        let resolvedLabel = (phase == .listening && isMicMuted) ? "已静音" : label
+        let resolvedLabel: String
+        if phase == .listening {
+            if !sessionUsesSpeech {
+                resolvedLabel = "文字待命"
+            } else {
+                resolvedLabel = isMicMuted ? "已静音" : label
+            }
+        } else {
+            resolvedLabel = label
+        }
         self.phase = phase
         self.label = resolvedLabel
         self.heard = heard

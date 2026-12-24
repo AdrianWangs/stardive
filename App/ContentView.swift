@@ -6,9 +6,11 @@ struct ContentView: View {
     @EnvironmentObject private var session: SessionController
     @State private var showingSettings = false
     @State private var showingSkills = false
+    @State private var textCommand = ""
+    @FocusState private var isTextCommandFocused: Bool
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 18) {
             VStack(spacing: 6) {
                 Text("Siri Auto")
                     .font(.largeTitle.weight(.bold))
@@ -32,7 +34,7 @@ struct ContentView: View {
                             .disabled(!session.canConfigure)
                             .padding(.trailing, 20)
                     }
-                Text(session.isRunning || session.isStarting ? session.label : "点击“开始说话”，切换到其他应用后直接说出指令。")
+                Text(session.isRunning || session.isStarting ? session.label : "点击“开始说话”或在下方直接输入文字指令。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -97,6 +99,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 20)
             }
+            .scrollDismissesKeyboard(.interactively)
 
             if session.requiresManualApproval {
                 VStack(alignment: .leading, spacing: 10) {
@@ -173,22 +176,64 @@ struct ContentView: View {
                     .padding(.horizontal, 24)
             }
 
-            Button {
-                Task {
-                    if session.isRunning || session.isStarting { await session.stop() } else { await session.start() }
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    TextField("输入文字指令，无需开麦…", text: $textCommand, axis: .vertical)
+                        .lineLimit(1...3)
+                        .textFieldStyle(.plain)
+                        .submitLabel(.send)
+                        .focused($isTextCommandFocused)
+                        .onSubmit { sendTextCommand() }
+                        .accessibilityIdentifier("text-command-input")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+
+                    Button {
+                        sendTextCommand()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                    }
+                    .disabled(trimmedTextCommand.isEmpty || session.isStarting || session.isStopping)
+                    .accessibilityLabel("发送文字指令")
+                    .accessibilityIdentifier("send-text-command")
                 }
-            } label: {
-                Label(buttonTitle, systemImage: session.isRunning || session.isStarting ? "stop.fill" : "waveform")
-                    .font(.title3.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
+                .padding(.horizontal, 24)
+
+                HStack(spacing: 12) {
+                    if session.isRunning && session.sessionUsesSpeech {
+                        Button {
+                            Task { await session.toggleMicMute() }
+                        } label: {
+                            Image(systemName: session.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 56, height: 56)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(session.isMicMuted ? .orange : .gray.opacity(0.45))
+                        .accessibilityLabel(session.isMicMuted ? "恢复收音" : "静音麦克风")
+                        .accessibilityIdentifier("mute-mic-button")
+                    }
+
+                    Button {
+                        Task {
+                            if session.isRunning || session.isStarting { await session.stop() } else { await session.start() }
+                        }
+                    } label: {
+                        Label(buttonTitle, systemImage: session.isRunning || session.isStarting ? "stop.fill" : "waveform")
+                            .font(.title3.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(session.isRunning || session.isStarting ? .red : .blue)
+                    .disabled(session.isStopping)
+                    .accessibilityIdentifier("talk-button")
+                }
+                .padding(.horizontal, 24)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(session.isRunning || session.isStarting ? .red : .blue)
-            .disabled(session.isStopping)
-            .accessibilityIdentifier("talk-button")
-            .padding(.horizontal, 24)
-            .padding(.bottom, 24)
+            .padding(.bottom, 20)
         }
         .accessibilityHidden(showingSettings || showingSkills)
         .sheet(isPresented: $showingSettings) {
@@ -205,6 +250,20 @@ struct ContentView: View {
         .onChange(of: session.plannerChoice) { session.settingsDidChange() }
         .onChange(of: session.dualModelEnabled) { session.settingsDidChange() }
         .onChange(of: session.voiceChoice) { session.settingsDidChange() }
+    }
+
+    private var trimmedTextCommand: String {
+        textCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func sendTextCommand() {
+        let command = trimmedTextCommand
+        guard !command.isEmpty, !session.isStarting, !session.isStopping else { return }
+        textCommand = ""
+        isTextCommandFocused = false
+        Task {
+            _ = await session.submitTextInstruction(command)
+        }
     }
 
     private var buttonTitle: String {
