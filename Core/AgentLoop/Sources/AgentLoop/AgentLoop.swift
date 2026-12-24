@@ -1410,11 +1410,12 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .plan, .note, .needHelp, .runScript, .saveSkill, .confirm, .type, .clearText, .enter, .openURL:
+        case .done, .say, .needHelp, .runScript, .saveSkill, .confirm, .type, .clearText, .enter, .openURL:
             return true
-        case .wait, .swipe, .home:
+        case .wait, .swipe, .home, .plan, .note:
             return false
         case .open(let app):
+            if Transcript.isCompleteUnambiguousChineseApp(app, in: heard) { return false }
             return Transcript.endsInside(heard, name: app)
         case .tapText(let label), .scrollToText(let label):
             return Transcript.endsInside(heard, name: label)

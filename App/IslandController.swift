@@ -149,11 +149,17 @@ final class IslandController {
         return max(routineWait, holdWait)
     }
 
-    func start(_ state: State) async {
-        // A crash or a force quit can leave an old activity behind.
+    /// Ends every lingering Live Activity left behind after a force-quit or crash so stale
+    /// "麦克风已暂停" / "已静音" cards never stay frozen on the Dynamic Island or Lock Screen.
+    static func endAllOrphanedActivities() async {
         for old in Activity<StardiveActivityAttributes>.activities {
             await old.end(nil, dismissalPolicy: .immediate)
         }
+    }
+
+    func start(_ state: State) async {
+        // A crash or a force quit can leave an old activity behind.
+        await Self.endAllOrphanedActivities()
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             lastError = "灵动岛（实时活动）已关闭，请在系统设置中为 Siri Auto 开启实时活动。"
             return

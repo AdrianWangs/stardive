@@ -88,6 +88,30 @@ final class AudioInputMonitorTests: XCTestCase {
         XCTAssertEqual(input.events, ["pause", "resume", "pause", "resume", "error"])
     }
 
+    func testForceRecoverRescuesStuckSystemInterruptionAndSuppressWatchdogSkipsMutedChecks() async throws {
+        let input = Input()
+        let monitor = input.monitor()
+        defer { monitor.stop() }
+
+        // While intentionally muted, buffer watchdog must never falsely trigger recovery.
+        monitor.suppressWatchdog = true
+        monitor.check(buffers: 0)
+        monitor.check(buffers: 0, now: .now + .seconds(10))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(input.events, [])
+
+        // Simulate iOS system deactivation that never delivers a resumption recommendation.
+        monitor.suppressWatchdog = false
+        monitor.deactivated(by: .system)
+        XCTAssertTrue(monitor.paused)
+        XCTAssertEqual(input.events, ["pause"])
+
+        monitor.forceRecover()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(input.events, ["pause", "resume"])
+        XCTAssertFalse(monitor.paused)
+    }
+
     func testReplacementTapsConvertNewInputRateAndDeliverNativeAudio() throws {
         let bytes = NSLock()
         final class Count: @unchecked Sendable { var value = 0 }

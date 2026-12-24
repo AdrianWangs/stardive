@@ -419,7 +419,7 @@ final class SessionController: ObservableObject {
     }
 
     static func loadEarlyStartWhileSpeaking(from defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: PreferenceKey.earlyStartWhileSpeaking)
+        defaults.object(forKey: PreferenceKey.earlyStartWhileSpeaking) as? Bool ?? true
     }
 
     static func saveEarlyStartWhileSpeaking(_ value: Bool, to defaults: UserDefaults = .standard) {
@@ -435,7 +435,7 @@ final class SessionController: ObservableObject {
     }
 
     static func loadVoiceProcessingEnabled(from defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: PreferenceKey.voiceProcessingEnabled) as? Bool ?? true
+        defaults.object(forKey: PreferenceKey.voiceProcessingEnabled) as? Bool ?? false
     }
 
     static func saveVoiceProcessingEnabled(_ value: Bool, to defaults: UserDefaults = .standard) {
@@ -509,11 +509,11 @@ final class SessionController: ObservableObject {
         case .smartSteer:
             config.steersImmediatelyOnSpeech = true
             config.interruptsOnSpeech = false
-            config.startsWhileSpeaking = false
+            config.startsWhileSpeaking = earlyStartWhileSpeaking
         case .parallelQueue:
             config.steersImmediatelyOnSpeech = false
             config.interruptsOnSpeech = false
-            config.startsWhileSpeaking = false
+            config.startsWhileSpeaking = earlyStartWhileSpeaking
         case .interruptAlways:
             config.steersImmediatelyOnSpeech = false
             config.interruptsOnSpeech = true
@@ -650,6 +650,7 @@ final class SessionController: ObservableObject {
     private var isManuallyMuted = false
     private var isAutoMuted = false
     private var isTTSMuted = false
+    private var voiceProcessingFallbackTriggered = false
     private var speechStreamPaused = false
     private var muteSyncGeneration = 0
     private var lastCountdown: Int?
@@ -713,6 +714,7 @@ final class SessionController: ObservableObject {
         isManuallyMuted = false
         isAutoMuted = false
         isTTSMuted = false
+        voiceProcessingFallbackTriggered = false
         speechStreamPaused = false
         isMicMuted = false
         needsHelp = false
@@ -759,7 +761,7 @@ final class SessionController: ObservableObject {
             if listening {
                 try await startListening(loop: loop)
             } else {
-                try mic.start(.meterOnly, voiceProcessing: voiceProcessingEnabled)
+                try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
                 log.add("test session: speech is not recognised")
             }
             follow(loop)
@@ -861,6 +863,7 @@ final class SessionController: ObservableObject {
         isManuallyMuted = false
         isAutoMuted = false
         isTTSMuted = false
+        voiceProcessingFallbackTriggered = false
         speechStreamPaused = false
         isMicMuted = false
         needsHelp = false
@@ -984,10 +987,19 @@ final class SessionController: ObservableObject {
         )
         isMicMuted = effectiveMuted
         mic.setGateMuted(effectiveMuted)
+        inputMonitor?.suppressWatchdog = shouldPauseSpeech
         if effectiveMuted { level = 0 }
         refreshIslandForCurrentState()
 
-        guard sessionUsesSpeech, isRunning, inputMonitor?.paused != true else { return }
+        guard sessionUsesSpeech, isRunning else { return }
+        if inputMonitor?.paused == true {
+            // If the user explicitly unmutes while the audio monitor was paused/interrupted,
+            // kick immediate recovery so they are never stuck on "麦克风已暂停" or "已静音".
+            if !shouldPauseSpeech {
+                inputMonitor?.forceRecover()
+            }
+            return
+        }
 
         if shouldPauseSpeech {
             guard !speechStreamPaused else { return }
@@ -1001,23 +1013,40 @@ final class SessionController: ObservableObject {
             speechStreamPaused = false
             muteSyncGeneration += 1
             let expectedGeneration = muteSyncGeneration
-            do {
-                try prepareSpeech()
-                try await startListening(loop: loop)
-                guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else {
-                    let stale = detachSpeechOnly()
-                    await stale?.stop()
+            var lastError: Error?
+            for attempt in 0..<2 {
+                do {
+                    if attempt == 1 {
+                        // Retry with a clean audio engine restart in case iOS deactivated the route.
+                        let stale = detachInput()
+                        await stale?.stop()
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else { return }
+                    }
+                    try prepareSpeech()
+                    try await startListening(loop: loop)
+                    guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else {
+                        let stale = detachSpeechOnly()
+                        await stale?.stop()
+                        return
+                    }
+                    mic.setGateMuted(isTTSMuted)
+                    inputMonitor?.suppressWatchdog = false
+                    problem = ""
+                    log.add("mic unmuted (speech stream resumed)")
                     return
+                } catch {
+                    lastError = error
                 }
-                mic.setGateMuted(isTTSMuted)
-                log.add("mic unmuted (speech stream resumed)")
-            } catch {
+            }
+            if let lastError {
+                // Never flip `isManuallyMuted = true` on a transient resume failure — keep
+                // speechStreamPaused accurate and let the user retry or monitor recover cleanly.
                 speechStreamPaused = true
-                isManuallyMuted = true
                 isMicMuted = true
                 mic.setGateMuted(true)
-                log.add("failed to resume speech stream: \(error)")
-                problem = describe(error)
+                log.add("failed to resume speech stream: \(lastError)")
+                problem = describe(lastError)
                 refreshIslandForCurrentState()
             }
         }
@@ -1038,6 +1067,7 @@ final class SessionController: ObservableObject {
         isManuallyMuted = false
         isAutoMuted = false
         isTTSMuted = false
+        voiceProcessingFallbackTriggered = false
         speechStreamPaused = false
         isMicMuted = false
         needsHelp = false
@@ -1078,31 +1108,56 @@ final class SessionController: ObservableObject {
         return previous
     }
 
+    private var effectiveVoiceProcessingEnabled: Bool {
+        voiceProcessingEnabled && !voiceProcessingFallbackTriggered
+    }
+
     private func monitorInput(listening: Bool) {
         inputMonitor = AudioInputMonitor(engine: { [weak self] in self?.mic.engine }, pause: { [weak self] in
-            guard let self, let loop = self.loop else { return }
-            // Never join the start of a command from the old route to speech after the gap.
+            guard let self, self.loop != nil else { return }
+            // If hardware VPIO stalled with zero buffers or triggered a route drop, automatically
+            // fall back to standard capture on recovery so the mic never loops in paused state.
+            if self.mic.isVoiceProcessingActive {
+                self.voiceProcessingFallbackTriggered = true
+                self.log.add("voice processing stalled/interrupted; falling back to standard mic capture")
+            }
+            // Detach only the microphone/recognizer during a route blip or transient system audio
+            // interruption — NEVER kill an active AI task running on the phone!
             let previous = self.detachInput()
-            self.replyState.activeReply = nil
             self.level = 0
-            self.show(.thinking, "麦克风已暂停", heard: "正在等待麦克风输入。")
+            if self.phase == .listening {
+                self.show(.thinking, "麦克风恢复中", heard: "音频路由切换中，即将自动恢复。")
+            }
             Task {
-                await loop.stop()
                 await previous?.stop()
             }
         }, resume: { [weak self] in
             guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
-            if listening, !self.isManuallyMuted, !self.isAutoMuted {
+            let shouldPauseSpeech = self.isManuallyMuted || self.isAutoMuted
+            if listening, !shouldPauseSpeech {
                 self.speechStreamPaused = false
                 try self.prepareSpeech()
                 try await self.startListening(loop: loop)
+                self.isMicMuted = self.isTTSMuted
                 self.mic.setGateMuted(self.isTTSMuted)
+                self.inputMonitor?.suppressWatchdog = false
             } else {
                 self.speechStreamPaused = listening
-                self.mic.setGateMuted(self.isMicMuted)
-                try self.mic.start(.meterOnly, voiceProcessing: self.voiceProcessingEnabled)
+                let effectiveMuted = SpeechSpeaker.effectiveMicMuted(
+                    manual: self.isManuallyMuted,
+                    auto: self.isAutoMuted,
+                    tts: self.isTTSMuted
+                )
+                self.isMicMuted = effectiveMuted
+                self.mic.setGateMuted(effectiveMuted)
+                self.inputMonitor?.suppressWatchdog = shouldPauseSpeech
+                try self.mic.start(.meterOnly, voiceProcessing: self.effectiveVoiceProcessingEnabled)
             }
-            self.show(.listening, self.isMicMuted ? "已静音" : "聆听中", heard: "")
+            if self.phase == .listening || self.label == "麦克风恢复中" || self.label == "麦克风已暂停" {
+                self.show(.listening, self.isMicMuted ? "已静音" : "聆听中", heard: "")
+            } else {
+                self.refreshIslandForCurrentState()
+            }
         }, fail: { [weak self] message in
             guard let self, let loop = self.loop else { return }
             self.problem = message
@@ -1341,7 +1396,7 @@ final class SessionController: ObservableObject {
                 }
             }
             if !mic.setOutput(.native(appleSpeech.append)) {
-                try mic.start(.native(appleSpeech.append), voiceProcessing: voiceProcessingEnabled)
+                try mic.start(.native(appleSpeech.append), voiceProcessing: effectiveVoiceProcessingEnabled)
             }
             try appleSpeech.start()
             return
@@ -1355,7 +1410,7 @@ final class SessionController: ObservableObject {
             }
         }
         if !mic.setOutput(.pcm16 { audio in recognizer.append(pcm16: audio) }) {
-            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) }, voiceProcessing: voiceProcessingEnabled)
+            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) }, voiceProcessing: effectiveVoiceProcessingEnabled)
         }
     }
 
@@ -1550,11 +1605,13 @@ final class SessionController: ObservableObject {
         guard inputMonitor?.paused != true else { return }
         if autoMuteWhileActing && sessionUsesSpeech {
             switch status.phase {
-            case .thinking, .acting:
+            case .acting:
+                // Only auto-mute while actively executing on the phone (NOT during `.thinking`),
+                // so mid-sentence early start never cuts off the user's microphone before they finish speaking.
                 setAutoMute(true)
-            case .listening:
+            case .listening, .done, .error, .confirming:
                 setAutoMute(false)
-            default:
+            case .thinking:
                 break
             }
         }

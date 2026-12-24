@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// One monitor per session. A stopped engine can leave a perfectly healthy speech
 /// connection open, so network failures alone can't tell us when the mic is gone.
@@ -9,17 +10,35 @@ final class AudioInputMonitor {
     private let pause: () -> Void
     private let resume: () async throws -> Void
     private let fail: (String) -> Void
+    private let interruptionWatchdogDelay: Duration
     private var restart: Task<Void, Never>?
+    private var interruptionWatchdog: Task<Void, Never>?
     private var interrupted = false
     private var lastCount = 0
     private var lastBuffer = ContinuousClock.now
     private var retried = false
     private(set) var paused = false
 
-    init(center: NotificationCenter = .default, engine: @escaping () -> AVAudioEngine?,
-         pause: @escaping () -> Void, resume: @escaping () async throws -> Void,
-         fail: @escaping (String) -> Void) {
+    /// When true (user or auto-mute intentionally paused audio capture), buffer-stall checks are skipped.
+    var suppressWatchdog = false {
+        didSet {
+            if !suppressWatchdog {
+                lastBuffer = .now
+                retried = false
+            }
+        }
+    }
+
+    init(
+        center: NotificationCenter = .default,
+        interruptionWatchdogDelay: Duration = .seconds(2.5),
+        engine: @escaping () -> AVAudioEngine?,
+        pause: @escaping () -> Void,
+        resume: @escaping () async throws -> Void,
+        fail: @escaping (String) -> Void
+    ) {
         self.center = center
+        self.interruptionWatchdogDelay = interruptionWatchdogDelay
         self.pause = pause
         self.resume = resume
         self.fail = fail
@@ -44,6 +63,14 @@ final class AudioInputMonitor {
             monitor.recover()
         }
         observe(AVAudioSession.mediaServicesWereResetNotification) { monitor, _ in monitor.recover() }
+        // iOS frequently omits `resumptionRecommendationNotification` after another app (WeChat,
+        // video players, Siri, etc.) transiently deactivates the audio session. Returning to the
+        // foreground should immediately clear any stuck interrupted state and recover.
+        observe(UIApplication.didBecomeActiveNotification) { monitor, _ in
+            if monitor.interrupted || monitor.paused {
+                monitor.forceRecover()
+            }
+        }
     }
 
     func deactivated(by source: AVAudioSession.DeactivationSource) {
@@ -51,15 +78,46 @@ final class AudioInputMonitor {
         guard source == .system, !interrupted, !observers.isEmpty else { return }
         interrupted = true
         suspend()
+        scheduleInterruptionWatchdog()
     }
 
     func resumption(_ recommendation: AVAudioSession.ResumptionRecommendation) {
         guard interrupted, !observers.isEmpty else { return }
         interrupted = false
+        interruptionWatchdog?.cancel()
+        interruptionWatchdog = nil
         if recommendation == .shouldResume {
             recover()
         } else {
             failed("麦克风被系统中断，请点击“开始说话”重新启动。")
+        }
+    }
+
+    /// Forces recovery even if a prior system interruption never sent a resumption notification.
+    func forceRecover() {
+        guard !observers.isEmpty else { return }
+        interrupted = false
+        interruptionWatchdog?.cancel()
+        interruptionWatchdog = nil
+        retried = false
+        recover()
+    }
+
+    private func scheduleInterruptionWatchdog() {
+        interruptionWatchdog?.cancel()
+        let delay = interruptionWatchdogDelay
+        interruptionWatchdog = Task { [weak self] in
+            // Poll gently so a missed iOS resumption notification never leaves the mic stuck forever.
+            for _ in 0..<8 {
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, !self.observers.isEmpty, self.interrupted else { return }
+                if !AVAudioSession.sharedInstance().isOtherAudioPlaying {
+                    self.interrupted = false
+                    self.interruptionWatchdog = nil
+                    self.recover()
+                    return
+                }
+            }
         }
     }
 
@@ -74,7 +132,7 @@ final class AudioInputMonitor {
     }
 
     func check(buffers: Int, now: ContinuousClock.Instant = .now) {
-        guard !paused, !observers.isEmpty else { return }
+        guard !paused, !suppressWatchdog, !observers.isEmpty else { return }
         if buffers != lastCount {
             lastCount = buffers
             lastBuffer = now
@@ -126,5 +184,7 @@ final class AudioInputMonitor {
         observers.removeAll()
         restart?.cancel()
         restart = nil
+        interruptionWatchdog?.cancel()
+        interruptionWatchdog = nil
     }
 }

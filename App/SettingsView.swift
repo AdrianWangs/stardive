@@ -149,10 +149,15 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("speech-during-task-mode")
 
-                    if session.speechDuringTaskMode == .interruptAlways {
-                        Toggle("说话中途提前启动", isOn: $session.earlyStartWhileSpeaking)
-                            .accessibilityIdentifier("early-start-while-speaking")
+                    Toggle(isOn: $session.earlyStartWhileSpeaking) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("说话中途提前启动")
+                            Text("说到一半先打开目标 App 并准备下一步")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .accessibilityIdentifier("early-start-while-speaking")
 
                     Picker("单次步骤上限", selection: $session.stepLimit) {
                         ForEach(SessionController.StepLimitOption.allCases) { option in
@@ -180,8 +185,8 @@ struct SettingsView: View {
 
                     Toggle(isOn: $session.voiceProcessingEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("硬件降噪与回声消除")
-                            Text("过滤环境杂音与本机外放声（切麦生效）")
+                            Text("硬件降噪与回声消除（实验性）")
+                            Text("默认关闭保稳定；开启后遇路由冲突会自动回退")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

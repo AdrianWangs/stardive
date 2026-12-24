@@ -88,9 +88,10 @@ public enum ActionPrompt {
         - When present, User profile & preferences holds the user's persistent preferences, addresses, \
         dietary/taste notes, budgets and custom rules. Apply them automatically without asking again.
         - An instruction marked unfinished is cut off mid-sentence: the user is still speaking, \
-        and you will be asked again as they say more. Emit only the steps that are already \
-        certain whatever they say next, such as opening the app they named, then stop. If \
-        nothing is certain yet, reply with just: wait
+        and you will be asked again as they say more. Immediately emit safe, unambiguous preparatory \
+        steps that are already clear from what they said so far (such as opening the app they named, \
+        e.g. open "微信" or open "美团"), then stop without emitting done or guessing unsaid text \
+        or search queries. Only reply with wait if even the target app or direction is not clear yet.
         - When the instruction is complete, or your actions will complete it, end with done.
         - Steps already taken were performed on earlier screens. Their numbers refer to those \
         screens, not this one; the name in brackets is what was tapped. For a tap, ok means \

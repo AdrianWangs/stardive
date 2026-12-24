@@ -486,12 +486,21 @@ final class SessionSettingsTests: XCTestCase {
         XCTAssertTrue(smartDefault.settling is SinglePassSettling)
         XCTAssertTrue(smartDefault.steersImmediatelyOnSpeech)
         XCTAssertFalse(smartDefault.interruptsOnSpeech)
-        XCTAssertFalse(smartDefault.startsWhileSpeaking)
+        XCTAssertTrue(smartDefault.startsWhileSpeaking)
         XCTAssertEqual(smartDefault.correctionWindow, 60)
         XCTAssertTrue(smartDefault.preservesMemoryOnScroll)
         XCTAssertEqual(smartDefault.sessionMemoryMaxTurns, 24)
         XCTAssertEqual(smartDefault.sessionMemoryMaxChars, 3600)
         XCTAssertEqual(smartDefault.confirmationSeconds, 3)
+
+        let smartNoEarly = SessionController.makeLoopConfig(
+            parallelListening: true,
+            earlyStartWhileSpeaking: false,
+            skipActionCountdowns: false,
+            speechMode: .smartSteer
+        )
+        XCTAssertTrue(smartNoEarly.steersImmediatelyOnSpeech)
+        XCTAssertFalse(smartNoEarly.startsWhileSpeaking)
 
         let parallelQueue = SessionController.makeLoopConfig(
             parallelListening: true,
@@ -502,6 +511,7 @@ final class SessionSettingsTests: XCTestCase {
         )
         XCTAssertFalse(parallelQueue.steersImmediatelyOnSpeech)
         XCTAssertFalse(parallelQueue.interruptsOnSpeech)
+        XCTAssertTrue(parallelQueue.startsWhileSpeaking)
         XCTAssertEqual(parallelQueue.maxActions, 60)
         XCTAssertEqual(parallelQueue.maxModelCalls, 60)
 

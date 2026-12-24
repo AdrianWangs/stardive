@@ -54,56 +54,68 @@ final class MicCapture {
         return true
     }
 
-    func start(_ output: Output = .meterOnly, voiceProcessing: Bool = true) throws {
+    func start(_ output: Output = .meterOnly, voiceProcessing: Bool = false) throws {
         guard engine == nil else {
             setOutput(output)
             return
         }
-        let session = AVAudioSession.sharedInstance()
-        // Mixing keeps other apps' audio playing while we listen, and Bluetooth options route TTS cleanly to AirPods.
-        let options: AVAudioSession.CategoryOptions = [
-            .mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP,
-        ]
         if voiceProcessing {
             do {
-                try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+                try startEngine(output: output, useVoiceProcessing: true)
+                return
             } catch {
-                try session.setCategory(.playAndRecord, mode: .default, options: options)
+                // Hardware VoiceProcessingIO can fail or stall on some routes (A2DP, post-force-quit
+                // audio daemon handoff, or format mismatch). Always fall back cleanly to standard capture.
+                stop()
             }
+        }
+        do {
+            try startEngine(output: output, useVoiceProcessing: false)
+        } catch {
+            // One clean audio-session reset retry rescues stale AVAudioSession state left behind
+            // after an app force-quit or external call/video interruption.
+            stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            try startEngine(output: output, useVoiceProcessing: false)
+        }
+    }
+
+    private func startEngine(output: Output, useVoiceProcessing: Bool) throws {
+        let session = AVAudioSession.sharedInstance()
+        if useVoiceProcessing {
+            // VoiceProcessingIO requires synchronous duplex audio and is incompatible with A2DP output-only profiles.
+            let vpOptions: AVAudioSession.CategoryOptions = [
+                .mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP,
+            ]
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: vpOptions)
         } else {
-            try session.setCategory(.playAndRecord, mode: .default, options: options)
+            // Standard mode mixes cleanly with other apps and supports both HFP & A2DP AirPods routing.
+            let standardOptions: AVAudioSession.CategoryOptions = [
+                .mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP,
+            ]
+            try session.setCategory(.playAndRecord, mode: .default, options: standardOptions)
         }
         try session.setActive(true)
 
+        let localEngine = AVAudioEngine()
+        var vpActive = false
         do {
-            let engine = AVAudioEngine()
-            let input = engine.inputNode
-            var vpActive = false
-            if voiceProcessing {
-                do {
-                    try input.setVoiceProcessingEnabled(true)
-                    // Prevent .voiceChat / VPIO from aggressively lowering other apps' playback volume
-                    // while hardware DSP still suppresses ambient noise and speaker echo.
-                    input.voiceProcessingOtherAudioDuckingConfiguration =
-                        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
-                            enableAdvancedDucking: false,
-                            duckingLevel: .min
-                        )
-                    vpActive = input.isVoiceProcessingEnabled
-                } catch {
-                    vpActive = false
-                }
+            let input = localEngine.inputNode
+            if useVoiceProcessing {
+                try input.setVoiceProcessingEnabled(true)
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                        enableAdvancedDucking: false,
+                        duckingLevel: .min
+                    )
+                vpActive = input.isVoiceProcessingEnabled
             }
-            var format = input.outputFormat(forBus: 0)
-            if vpActive, !(format.sampleRate > 0 && format.channelCount > 0 &&
-                           format.commonFormat == .pcmFormatFloat32 && !format.isInterleaved) {
-                // Fall back to raw capture if a route (e.g. simulator) exposes an invalid format under VPIO.
-                try? input.setVoiceProcessingEnabled(false)
-                vpActive = false
-                format = input.outputFormat(forBus: 0)
-            }
-            guard format.sampleRate > 0, format.channelCount > 0,
-                  format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0,
+                  format.channelCount >= 1,
+                  format.channelCount <= 2,
+                  format.commonFormat == .pcmFormatFloat32,
+                  !format.isInterleaved else {
                 throw MicError.noInput
             }
             let initiallyMuted = lock.withLock { gateMuted }
@@ -116,19 +128,24 @@ final class MicCapture {
                     self.latestLevel = self.gateMuted ? 0 : level
                 }
             }
+            localEngine.prepare()
+            try localEngine.start()
             lock.withLock {
                 activeTap = tap
                 voiceProcessingActive = vpActive
             }
-            self.engine = engine
-            engine.prepare()
-            try engine.start()
+            self.engine = localEngine
         } catch {
-            if engine != nil { stop() }
-            else {
-                lock.withLock { voiceProcessingActive = false }
-                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            localEngine.inputNode.removeTap(onBus: 0)
+            localEngine.stop()
+            if localEngine.inputNode.isVoiceProcessingEnabled {
+                try? localEngine.inputNode.setVoiceProcessingEnabled(false)
             }
+            lock.withLock {
+                activeTap = nil
+                voiceProcessingActive = false
+            }
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
             throw error
         }
     }

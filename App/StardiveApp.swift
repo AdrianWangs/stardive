@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum AppAppearance: String, CaseIterable, Identifiable {
     case system
@@ -31,6 +32,21 @@ struct StardiveApp: App {
 
     init() {
         ReplyNotifier.shared.installDelegate()
+        ReplyNotifier.shared.clearNeedHelpRequest()
+        ReplyNotifier.shared.clearRiskApprovalRequest()
+        Task { @MainActor in
+            await IslandController.endAllOrphanedActivities()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                await SessionController.shared.stop()
+                await IslandController.endAllOrphanedActivities()
+            }
+        }
         #if DEBUG
         DebugServer.shared.start()
         #endif

@@ -291,6 +291,34 @@ final class EarlyStartTests: XCTestCase {
         XCTAssertEqual(h.instructions.last, "open Maps\nNo wait, Safari please.")
         XCTAssertEqual(h.phone.performed.values, [.open(app: "Safari")])
     }
+
+    func testChineseUnambiguousAppOpensImmediatelyMidSentenceEvenUnderSmartSteer() async {
+        let wechat = Observation(
+            jpeg: Data([0xFF, 0xD8]),
+            width: 402,
+            height: 874,
+            elements: [
+                ScreenElement(index: 1, kind: "Button", label: "张三", x: 100, y: 200, width: 200, height: 44),
+            ],
+            appBundleID: "com.tencent.xin"
+        )
+        let h = harness { config in
+            config.steersImmediatelyOnSpeech = true
+            config.interruptsOnSpeech = false
+            config.startsWhileSpeaking = true
+        }
+        h.phone.react { $0 == .open(app: "微信") ? wechat : nil }
+        h.model.reply(.plan(steps: "1.打开微信 | 2.找张三"), .open(app: "微信"))
+        h.model.reply(.tap(element: 1), .done(summary: "已打开张三聊天"))
+
+        await h.hear("帮我打开微信")
+        await eventually("WeChat to open mid-sentence") { h.phone.performed.values == [.open(app: "微信")] }
+        await h.say("帮我打开微信找张三")
+        await h.backToListening()
+
+        XCTAssertEqual(h.phone.performed.values, [.open(app: "微信"), .tap(element: 1)])
+        XCTAssertEqual(h.model.requests.values.map(\.sentenceUnfinished), [true, false])
+    }
 }
 
 final class TranscriptTests: XCTestCase {

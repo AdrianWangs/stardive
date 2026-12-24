@@ -53,6 +53,22 @@ enum Transcript {
         return false
     }
 
+    /// Well-known complete Chinese app names that are unambiguous once spoken in full (unlike
+    /// partial prefixes such as "谷歌" which may continue into "谷歌翻译"). Allows `open "微信"`
+    /// etc. to launch immediately mid-sentence without waiting for trailing words.
+    static func isCompleteUnambiguousChineseApp(_ app: String, in transcript: String) -> Bool {
+        let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard completeChineseApps.contains(trimmed) else { return false }
+        return transcript.contains(trimmed)
+    }
+
+    private static let completeChineseApps: Set<String> = [
+        "微信", "支付宝", "小红书", "抖音", "淘宝", "京东", "拼多多",
+        "高德地图", "滴滴出行", "大众点评", "瑞幸咖啡", "携程", "携程旅行",
+        "哔哩哔哩", "美团外卖", "饿了么", "设置", "相机", "相册",
+        "备忘录", "日历", "时钟", "天气", "计算器",
+    ]
+
     /// Whether `text` is meaningless short filler/backchannel noise (e.g. "嗯", "好的", "uh",
     /// "hmm") that should be ignored ONLY while a background task is actively running in parallel
     /// non-interrupting mode.
