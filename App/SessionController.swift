@@ -707,12 +707,34 @@ final class SessionController: ObservableObject {
         if canConfigure { problem = "" }
     }
 
+    enum BackgroundStartOutcome: Equatable {
+        case startedInBackground
+        case needsForegroundActivation
+        case failed
+    }
+
+    nonisolated static func isBackgroundAudioActivationDenied(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == NSOSStatusErrorDomain else { return false }
+        switch nsError.code {
+        case 561015905, // '!pla' AVAudioSessionErrorCodeCannotStartPlaying
+             561145187, // '!rec' AVAudioSessionErrorCodeCannotStartRecording
+             560557684, // '!int' AVAudioSessionErrorCodeCannotInterruptOthers
+             561017449, // '!pri' AVAudioSessionErrorCodeInsufficientPriority
+             1768841571: // 'inac' AVAudioSessionErrorCodeSessionNotActive
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Fast non-blocking startup for `AudioRecordingIntent` (Action Button / Shortcuts).
-    /// Synchronously starts the Dynamic Island Live Activity and Background Audio inside `perform()`
-    /// so iOS returns `.result()` in < 0.2s with zero Shortcuts timeout, then connects iCTRL and
-    /// speech recognition asynchronously in the background.
-    func startFromBackgroundIntent() async {
-        guard canConfigure else { return }
+    /// Synchronously starts the Dynamic Island Live Activity and activates input-only `.record`
+    /// Background Audio inside `perform()` (with bounded short retries for Live Activity XPC /
+    /// Action Button chime settling), then connects iCTRL and speech recognition asynchronously.
+    @discardableResult
+    func startFromBackgroundIntent(allowForegroundFallback: Bool = false) async -> BackgroundStartOutcome {
+        guard canConfigure else { return .startedInBackground }
         prepareSessionState(listening: true, logLine: "session started (background intent)")
 
         // 1. Check microphone permission synchronously (never prompt in background).
@@ -721,10 +743,10 @@ final class SessionController: ObservableObject {
             break
         case .denied:
             await failBackgroundIntentStart(Failure.microphoneDenied)
-            return
+            return .failed
         case .undetermined:
             await failBackgroundIntentStart(Failure.microphoneNeedsForegroundGrant)
-            return
+            return .failed
         @unknown default:
             break
         }
@@ -736,17 +758,44 @@ final class SessionController: ObservableObject {
             try prepareSpeech()
         } catch {
             await failBackgroundIntentStart(error)
-            return
+            return .failed
         }
 
-        // 3. Synchronously request Live Activity + start background audio BEFORE any `await` so
-        //    Apple's AudioRecordingIntent contract is satisfied immediately and `perform()` can return.
+        // 3. Synchronously request Live Activity FIRST, then activate background `.record` audio
+        //    inside `perform()`'s authorization window with brief async retries if SpringBoard is
+        //    still committing the Live Activity XPC registration or Action Button press chime.
         island.startImmediate(.init(phase: .thinking, label: "启动中", heard: ""))
-        do {
-            try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
-        } catch {
+        var audioStarted = false
+        var lastAudioError: Error?
+        let retryDelaysMs = [0, 80, 180, 320]
+        for delayMs in retryDelaysMs {
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                if !island.isShowing {
+                    island.startImmediate(.init(phase: .thinking, label: "启动中", heard: ""))
+                }
+            }
+            do {
+                try mic.start(.meterOnly, voiceProcessing: false, preferRecordOnly: true)
+                audioStarted = true
+                break
+            } catch {
+                lastAudioError = error
+                guard Self.isBackgroundAudioActivationDenied(error) else { break }
+            }
+        }
+        if !audioStarted {
+            let error = lastAudioError ?? NSError(domain: NSOSStatusErrorDomain, code: 561015905)
+            if allowForegroundFallback && Self.isBackgroundAudioActivationDenied(error) {
+                isStarting = false
+                updateIdleTimer()
+                await teardown()
+                await island.end()
+                label = "待机"
+                return .needsForegroundActivation
+            }
             await failBackgroundIntentStart(error)
-            return
+            return .failed
         }
 
         // 4. Finish iCTRL + speech WebSocket handshakes asynchronously after `perform()` returns.
@@ -791,6 +840,13 @@ final class SessionController: ObservableObject {
             }
         }
         self.startup = bgStartup
+        return .startedInBackground
+    }
+
+    func reportBackgroundAudioFallbackBlocked() async {
+        let message = L10n.describe(NSError(domain: NSOSStatusErrorDomain, code: 561015905))
+        problem = message
+        await ReplyNotifier.shared.postReply("无法启动语音控制：\(message)", sequence: -1, silent: false)
     }
 
     private func failBackgroundIntentStart(_ error: Error) async {
@@ -889,7 +945,7 @@ final class SessionController: ObservableObject {
             }
 
             if runningInBackground {
-                try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
+                try mic.start(.meterOnly, voiceProcessing: false, preferRecordOnly: true)
             }
 
             let model = try makeModel()
@@ -915,7 +971,7 @@ final class SessionController: ObservableObject {
             if listening {
                 try await startListening(loop: loop, allowPermissionPrompt: !runningInBackground)
             } else {
-                try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled)
+                try mic.start(.meterOnly, voiceProcessing: effectiveVoiceProcessingEnabled, preferRecordOnly: runningInBackground)
                 log.add("test session: speech is not recognised")
             }
             follow(loop)
@@ -962,11 +1018,13 @@ final class SessionController: ObservableObject {
 
     /// Action Button / Shortcuts entry: toggles a full voice session on or off immediately without
     /// blocking `AudioRecordingIntent.perform()` on network handshakes.
-    func toggleVoiceSessionFromBackgroundIntent() async {
+    @discardableResult
+    func toggleVoiceSessionFromBackgroundIntent(allowForegroundFallback: Bool = false) async -> BackgroundStartOutcome {
         if isRunning || isStarting {
             await stop()
+            return .startedInBackground
         } else {
-            await startFromBackgroundIntent()
+            return await startFromBackgroundIntent(allowForegroundFallback: allowForegroundFallback)
         }
     }
 
@@ -1327,7 +1385,12 @@ final class SessionController: ObservableObject {
                 self.isMicMuted = effectiveMuted
                 self.mic.setGateMuted(effectiveMuted)
                 self.inputMonitor?.suppressWatchdog = shouldPauseSpeech
-                try self.mic.start(.meterOnly, voiceProcessing: self.effectiveVoiceProcessingEnabled)
+                let isBackground = UIApplication.shared.applicationState != .active
+                try self.mic.start(
+                    .meterOnly,
+                    voiceProcessing: isBackground ? false : self.effectiveVoiceProcessingEnabled,
+                    preferRecordOnly: isBackground
+                )
             }
             if self.phase == .listening || self.label == "麦克风恢复中" || self.label == "麦克风已暂停" {
                 self.show(.listening, self.isMicMuted ? "已静音" : "聆听中", heard: "")
@@ -1594,7 +1657,12 @@ final class SessionController: ObservableObject {
                 }
             }
             if !mic.setOutput(.native(appleSpeech.append)) {
-                try mic.start(.native(appleSpeech.append), voiceProcessing: effectiveVoiceProcessingEnabled)
+                let isBackground = UIApplication.shared.applicationState != .active
+                try mic.start(
+                    .native(appleSpeech.append),
+                    voiceProcessing: isBackground ? false : effectiveVoiceProcessingEnabled,
+                    preferRecordOnly: isBackground
+                )
             }
             try appleSpeech.start()
             return
@@ -1608,7 +1676,12 @@ final class SessionController: ObservableObject {
             }
         }
         if !mic.setOutput(.pcm16 { audio in recognizer.append(pcm16: audio) }) {
-            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) }, voiceProcessing: effectiveVoiceProcessingEnabled)
+            let isBackground = UIApplication.shared.applicationState != .active
+            try mic.start(
+                .pcm16 { audio in recognizer.append(pcm16: audio) },
+                voiceProcessing: isBackground ? false : effectiveVoiceProcessingEnabled,
+                preferRecordOnly: isBackground
+            )
         }
     }
 

@@ -11,6 +11,64 @@ final class MicCapture {
         case meterOnly
     }
 
+    struct SessionProfile: Equatable {
+        let category: AVAudioSession.Category
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+        let useVoiceProcessing: Bool
+    }
+
+    static let voiceProcessingProfile = SessionProfile(
+        category: .playAndRecord,
+        mode: .voiceChat,
+        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP],
+        useVoiceProcessing: true
+    )
+
+    static let playAndRecordMixable = SessionProfile(
+        category: .playAndRecord,
+        mode: .default,
+        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP],
+        useVoiceProcessing: false
+    )
+
+    static let playAndRecordExclusive = SessionProfile(
+        category: .playAndRecord,
+        mode: .default,
+        options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP],
+        useVoiceProcessing: false
+    )
+
+    // `.record` only permits `.allowBluetoothHFP` (never `.mixWithOthers`, `.defaultToSpeaker`, or `.allowBluetoothA2DP`).
+    static let recordBluetooth = SessionProfile(
+        category: .record,
+        mode: .default,
+        options: [.allowBluetoothHFP],
+        useVoiceProcessing: false
+    )
+
+    static let recordBare = SessionProfile(
+        category: .record,
+        mode: .default,
+        options: [],
+        useVoiceProcessing: false
+    )
+
+    /// Ordered `AVAudioSession` profiles for starting microphone capture.
+    /// In background `AudioRecordingIntent` contexts (`preferRecordOnly == true`), `.record`
+    /// starts input-only audio without requesting playback permission (`!pla` / 561015905).
+    static func candidateProfiles(voiceProcessing: Bool, preferRecordOnly: Bool) -> [SessionProfile] {
+        if preferRecordOnly {
+            return [recordBluetooth, recordBare, playAndRecordExclusive, playAndRecordMixable]
+        }
+        var profiles: [SessionProfile] = []
+        if voiceProcessing {
+            profiles.append(voiceProcessingProfile)
+        }
+        profiles.append(contentsOf: [playAndRecordMixable, recordBluetooth, recordBare])
+        return profiles
+    }
+
     private(set) var engine: AVAudioEngine?
     private let lock = NSLock()
     private var activeTap: Tap?
@@ -54,54 +112,36 @@ final class MicCapture {
         return true
     }
 
-    func start(_ output: Output = .meterOnly, voiceProcessing: Bool = false) throws {
+    func start(_ output: Output = .meterOnly, voiceProcessing: Bool = false, preferRecordOnly: Bool = false) throws {
         guard engine == nil else {
             setOutput(output)
             return
         }
-        if voiceProcessing {
+        let profiles = Self.candidateProfiles(voiceProcessing: voiceProcessing, preferRecordOnly: preferRecordOnly)
+        var lastError: Error?
+        for profile in profiles {
             do {
-                try startEngine(output: output, useVoiceProcessing: true)
+                try startEngine(output: output, profile: profile)
                 return
             } catch {
-                // Hardware VoiceProcessingIO can fail or stall on some routes (A2DP, post-force-quit
-                // audio daemon handoff, or format mismatch). Always fall back cleanly to standard capture.
+                lastError = error
                 stop()
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
-        do {
-            try startEngine(output: output, useVoiceProcessing: false)
-        } catch {
-            // One clean audio-session reset retry rescues stale AVAudioSession state left behind
-            // after an app force-quit or external call/video interruption.
-            stop()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            try startEngine(output: output, useVoiceProcessing: false)
-        }
+        throw lastError ?? MicError.noInput
     }
 
-    private func startEngine(output: Output, useVoiceProcessing: Bool) throws {
+    private func startEngine(output: Output, profile: SessionProfile) throws {
         let session = AVAudioSession.sharedInstance()
-        if useVoiceProcessing {
-            // VoiceProcessingIO requires synchronous duplex audio and is incompatible with A2DP output-only profiles.
-            let vpOptions: AVAudioSession.CategoryOptions = [
-                .mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP,
-            ]
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: vpOptions)
-        } else {
-            // Standard mode mixes cleanly with other apps and supports both HFP & A2DP AirPods routing.
-            let standardOptions: AVAudioSession.CategoryOptions = [
-                .mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP,
-            ]
-            try session.setCategory(.playAndRecord, mode: .default, options: standardOptions)
-        }
+        try session.setCategory(profile.category, mode: profile.mode, options: profile.options)
         try session.setActive(true)
 
         let localEngine = AVAudioEngine()
         var vpActive = false
         do {
             let input = localEngine.inputNode
-            if useVoiceProcessing {
+            if profile.useVoiceProcessing {
                 try input.setVoiceProcessingEnabled(true)
                 input.voiceProcessingOtherAudioDuckingConfiguration =
                     AVAudioVoiceProcessingOtherAudioDuckingConfiguration(

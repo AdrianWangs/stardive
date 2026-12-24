@@ -7,12 +7,24 @@ import Foundation
 struct StartSessionIntent: AudioRecordingIntent {
     static var title: LocalizedStringResource = "启动 Siri Auto"
     static var description = IntentDescription("在后台静默开启语音聆听与灵动岛，无需打开主界面。")
-    static var supportedModes: IntentModes = .background
+    static var supportedModes: IntentModes = [.background, .foreground(.dynamic)]
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.startFromBackgroundIntent()
+        let canPromote = systemContext.currentMode == .background
+            && systemContext.currentMode.canContinueInForeground
+        let outcome = await SessionController.shared.startFromBackgroundIntent(
+            allowForegroundFallback: canPromote
+        )
+        if outcome == .needsForegroundActivation, canPromote {
+            do {
+                try await continueInForeground(alwaysConfirm: false)
+                await SessionController.shared.start(listening: true, fromBackground: false)
+            } catch {
+                await SessionController.shared.reportBackgroundAudioFallbackBlocked()
+            }
+        }
         return .result()
     }
 }
@@ -22,12 +34,29 @@ struct StartSessionIntent: AudioRecordingIntent {
 struct ToggleVoiceSessionIntent: AudioRecordingIntent {
     static var title: LocalizedStringResource = "后台开关 Siri Auto 语音控制"
     static var description = IntentDescription("按一次直接在后台开启语音操控（通过灵动岛运行），再次按下静默停止；不跳转打开 App，适合绑定侧边操作按钮。")
-    static var supportedModes: IntentModes = .background
+    static var supportedModes: IntentModes = [.background, .foreground(.dynamic)]
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.toggleVoiceSessionFromBackgroundIntent()
+        let session = SessionController.shared
+        if session.isRunning || session.isStarting {
+            await session.stop()
+            return .result()
+        }
+        let canPromote = systemContext.currentMode == .background
+            && systemContext.currentMode.canContinueInForeground
+        let outcome = await session.startFromBackgroundIntent(
+            allowForegroundFallback: canPromote
+        )
+        if outcome == .needsForegroundActivation, canPromote {
+            do {
+                try await continueInForeground(alwaysConfirm: false)
+                await session.start(listening: true, fromBackground: false)
+            } catch {
+                await session.reportBackgroundAudioFallbackBlocked()
+            }
+        }
         return .result()
     }
 }

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// Controls when Siri Auto reads AI `say` replies, `need_help` prompts, and manual approval
 /// requests aloud via on-device `AVSpeechSynthesizer` (zero extra API cost).
@@ -84,6 +85,19 @@ final class SpeechSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         guard !cleaned.isEmpty else { return }
         guard Self.shouldSpeak(mode: mode, headphonesConnected: Self.currentOutputHeadphonesConnected()) else {
             return
+        }
+
+        let session = AVAudioSession.sharedInstance()
+        if session.category == .record {
+            do {
+                let options: AVAudioSession.CategoryOptions = UIApplication.shared.applicationState == .active
+                    ? [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+                    : [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+                try session.setCategory(.playAndRecord, mode: .default, options: options)
+            } catch {
+                try? session.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
+                return
+            }
         }
 
         resumeTask?.cancel()

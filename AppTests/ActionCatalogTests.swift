@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import ActionModels
 import AgentLoop
 import StardiveProtocol
@@ -546,5 +547,38 @@ final class SessionSettingsTests: XCTestCase {
         XCTAssertTrue(interruptingEarlySkip.interruptsOnSpeech)
         XCTAssertTrue(interruptingEarlySkip.startsWhileSpeaking)
         XCTAssertEqual(interruptingEarlySkip.confirmationSeconds, 0)
+    }
+
+    func testBackgroundAudioSessionProfilesAndOSStatusErrorHandling() {
+        let backgroundProfiles = MicCapture.candidateProfiles(voiceProcessing: true, preferRecordOnly: true)
+        XCTAssertEqual(backgroundProfiles.first, MicCapture.recordBluetooth)
+        XCTAssertEqual(backgroundProfiles.first?.category, .record)
+        XCTAssertEqual(backgroundProfiles.first?.options, [.allowBluetoothHFP])
+        XCTAssertFalse(backgroundProfiles.first?.options.contains(.mixWithOthers) ?? true)
+        XCTAssertFalse(backgroundProfiles.first?.options.contains(.defaultToSpeaker) ?? true)
+        XCTAssertFalse(backgroundProfiles.first?.options.contains(.allowBluetoothA2DP) ?? true)
+        XCTAssertEqual(backgroundProfiles.dropFirst().first, MicCapture.recordBare)
+
+        let foregroundProfiles = MicCapture.candidateProfiles(voiceProcessing: false, preferRecordOnly: false)
+        XCTAssertEqual(foregroundProfiles.first, MicCapture.playAndRecordMixable)
+        XCTAssertEqual(foregroundProfiles.first?.category, .playAndRecord)
+
+        let foregroundVPProfiles = MicCapture.candidateProfiles(voiceProcessing: true, preferRecordOnly: false)
+        XCTAssertEqual(foregroundVPProfiles.first, MicCapture.voiceProcessingProfile)
+
+        for code in [561015905, 561145187, 560557684, 561017449, 1768841571] {
+            let err = NSError(domain: NSOSStatusErrorDomain, code: code)
+            XCTAssertTrue(SessionController.isBackgroundAudioActivationDenied(err), "code \(code) should be treated as background audio denial")
+        }
+        XCTAssertFalse(SessionController.isBackgroundAudioActivationDenied(NSError(domain: NSOSStatusErrorDomain, code: -50)))
+        XCTAssertFalse(SessionController.isBackgroundAudioActivationDenied(NSError(domain: NSURLErrorDomain, code: -1009)))
+
+        let cannotStartPlaying = L10n.describe(NSError(domain: NSOSStatusErrorDomain, code: 561015905))
+        XCTAssertTrue(cannotStartPlaying.contains("后台麦克风启动被系统拦截"))
+        XCTAssertFalse(cannotStartPlaying.contains("NSOSStatusErrorDomain"))
+
+        let busyPriority = L10n.describe(NSError(domain: NSOSStatusErrorDomain, code: 561017449))
+        XCTAssertTrue(busyPriority.contains("麦克风正被通话"))
+        XCTAssertFalse(busyPriority.contains("NSOSStatusErrorDomain"))
     }
 }

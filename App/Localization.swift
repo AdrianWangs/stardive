@@ -70,7 +70,20 @@ enum L10n {
         if let speech = error as? SpeechPipeline.Failure {
             return speech.description
         }
-        let raw = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        let nsError = error as NSError
+        if nsError.domain == NSOSStatusErrorDomain {
+            switch nsError.code {
+            case 561015905, 561145187, 560557684, 1768841571:
+                return "后台麦克风启动被系统拦截：请确认已在系统设置中为 Siri Auto 开启「实时活动（灵动岛）」，并将操作按钮直接绑定为「后台开关语音控制」（若刚重装或强制退出，解锁状态下按一次即可恢复）。"
+            case 561017449, 1936290409:
+                return "麦克风正被通话、Siri 或其他音频占用，请稍后再试。"
+            case 561145203:
+                return "当前没有可用的音频输入硬件，请检查麦克风或耳机连接。"
+            default:
+                break
+            }
+        }
+        let raw = (error as? LocalizedError)?.errorDescription ?? nsError.localizedDescription
         return translateSystemMessage(raw)
     }
 
