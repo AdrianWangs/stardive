@@ -255,4 +255,11 @@ final class ActionPromptTests: XCTestCase {
         }
         XCTAssertEqual(parsed[2], .done(summary: "采集完毕"))
     }
+
+    func testSaveSkillParsingAndRoundTrip() {
+        let action = ActionLine.parse("save_skill \"每日签到\" \"每日签到|帮我签到\"")
+        XCTAssertEqual(action, .saveSkill(name: "每日签到", triggers: ["每日签到", "帮我签到"]))
+        XCTAssertEqual(ActionLine.format(.saveSkill(name: "每日签到", triggers: ["每日签到", "帮我签到"])), "save_skill \"每日签到\" \"每日签到|帮我签到\"")
+        XCTAssertEqual(ActionLine.parse("save_skill \"瑞幸拿铁\""), .saveSkill(name: "瑞幸拿铁", triggers: ["瑞幸拿铁"]))
+    }
 }

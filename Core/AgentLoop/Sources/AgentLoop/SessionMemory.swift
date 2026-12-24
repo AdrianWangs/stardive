@@ -562,7 +562,7 @@ public struct SessionMemory: Sendable, Equatable {
             let isFailure = step.outcome != "ok" && !step.outcome.isEmpty
 
             switch step.action {
-            case .wait, .plan, .note, .needHelp, .confirm, .say, .done:
+            case .wait, .plan, .note, .needHelp, .saveSkill, .confirm, .say, .done:
                 index += 1
                 continue
             case .swipe(let direction):
@@ -704,7 +704,7 @@ public struct SessionMemory: Sendable, Equatable {
     private static func stepPriority(_ step: CompletedStep) -> Int {
         if step.outcome != "ok" && !step.outcome.isEmpty { return 2 }
         switch step.action {
-        case .open, .openURL, .type, .enter, .home, .plan, .note, .needHelp, .runScript, .say, .done:
+        case .open, .openURL, .type, .enter, .home, .plan, .note, .needHelp, .runScript, .saveSkill, .say, .done:
             return 2
         case .tap, .tapPoint, .doubleTap, .longPress:
             return step.target.isEmpty ? 0 : 1

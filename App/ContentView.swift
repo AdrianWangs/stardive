@@ -5,6 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var session: SessionController
     @State private var showingSettings = false
+    @State private var showingSkills = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -12,6 +13,15 @@ struct ContentView: View {
                 Text("Siri Auto")
                     .font(.largeTitle.weight(.bold))
                     .frame(maxWidth: .infinity)
+                    .overlay(alignment: .leading) {
+                        Button("技能库", systemImage: "wand.and.stars") { showingSkills = true }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.large)
+                            .accessibilityIdentifier("skills")
+                            .padding(.leading, 20)
+                    }
                     .overlay(alignment: .trailing) {
                         Button("设置", systemImage: "gearshape") { showingSettings = true }
                             .labelStyle(.iconOnly)
@@ -50,10 +60,32 @@ struct ContentView: View {
                             .padding(12)
                             .background(.mint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                         } else {
-                            Text(entry.text)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(entry.text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if entry.reusableScript != nil {
+                                    HStack {
+                                        Spacer()
+                                        if entry.savedSkillID != nil {
+                                            Label("已存为技能", systemImage: "checkmark.circle.fill")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.green)
+                                        } else {
+                                            Button {
+                                                session.saveSkillFromTranscript(entryID: entry.id)
+                                            } label: {
+                                                Label("存为技能", systemImage: "wand.and.stars")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityIdentifier("save-skill-button")
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
                     if session.isRunning, !session.heard.isEmpty, session.heard != session.transcript.last?.text {
@@ -125,10 +157,13 @@ struct ContentView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
-        .accessibilityHidden(showingSettings)
+        .accessibilityHidden(showingSettings || showingSkills)
         .sheet(isPresented: $showingSettings) {
             SettingsView()
                 .disabled(!session.canConfigure)
+        }
+        .sheet(isPresented: $showingSkills) {
+            SkillsView(store: session.skillStore, showsDismissButton: true)
         }
         .onChange(of: session.canConfigure) { _, idle in
             if !idle { showingSettings = false }

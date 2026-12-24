@@ -16,6 +16,8 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(L10n.statusLabel("Planning"), "规划中")
         XCTAssertEqual(L10n.statusLabel("Noting"), "记录中")
         XCTAssertEqual(L10n.statusLabel("Needs Help"), "需要协助")
+        XCTAssertEqual(L10n.statusLabel("Running Script"), "执行脚本中")
+        XCTAssertEqual(L10n.statusLabel("Saving Skill"), "保存技能中")
         XCTAssertEqual(L10n.statusLabel("Confirming"), "待确认")
         XCTAssertEqual(L10n.statusLabel("Done"), "已完成")
         XCTAssertEqual(L10n.statusLabel("Stopped"), "已停止")

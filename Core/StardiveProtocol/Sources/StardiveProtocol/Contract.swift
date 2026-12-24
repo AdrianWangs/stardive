@@ -110,6 +110,7 @@ public enum SwipeDirection: String, Sendable, Codable, CaseIterable {
 ///     note "<fact>"             record key findings/progress to the persistent working scratchpad
 ///     need_help "<reason>"      pause and ask the user to complete Face ID, CAPTCHA, or login
 ///     script { ... }            run a bounded local Mini-DSL script with branches, loops, and collect
+///     save_skill "<name>" "<t1|t2>" save the latest succeeded script as a reusable skill
 ///     confirm "<what>"          the next action is risky; the loop counts down first
 ///     say "<text>"              a short answer for the user
 ///     done "<few words>"        the instruction is complete
@@ -132,15 +133,16 @@ public enum Action: Sendable, Equatable {
     case note(text: String)
     case needHelp(reason: String)
     case runScript(String)
+    case saveSkill(name: String, triggers: [String])
     case confirm(what: String)
     case say(text: String)
     case done(summary: String)
 
     /// Whether a `PhoneControl` performs this action. Meta-actions (`plan`, `note`, `needHelp`,
-    /// `runScript`, `confirm`, `say`, `done`) are handled locally by the loop.
+    /// `runScript`, `saveSkill`, `confirm`, `say`, `done`) are handled locally by the loop.
     public var touchesPhone: Bool {
         switch self {
-        case .plan, .note, .needHelp, .runScript, .confirm, .say, .done: false
+        case .plan, .note, .needHelp, .runScript, .saveSkill, .confirm, .say, .done: false
         default: true
         }
     }

@@ -288,6 +288,37 @@ public actor AgentLoop {
         waiter?.resume(returning: true)
     }
 
+    /// Runs a saved local skill directly via `ScriptEngine` with zero cloud-model latency.
+    /// If the skill cannot parse, fails, gets stuck, or hits a limit, smoothly falls back to
+    /// the standard AI agent loop with progress and scratchpad notes preserved.
+    public func runSkill(name: String, script: String, fallbackInstruction: String) {
+        let trimmed = fallbackInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedInstruction = trimmed.isEmpty ? name : trimmed
+        guard let statements = try? ScriptEngine.parse(script) else {
+            handle(utterance: resolvedInstruction)
+            return
+        }
+        let now = clock.now()
+        assignmentCount += 1
+        let newAssignment = Assignment(id: assignmentCount, spoken: resolvedInstruction, isSpoken: true, spokenAt: now)
+        assignment = newAssignment
+        turnCount += 1
+        activeTurn = (turnCount, newAssignment.id)
+        let turn = Turn(
+            serial: turnCount,
+            assignmentID: newAssignment.id,
+            heard: resolvedInstruction,
+            startedAt: now,
+            spokenAt: now,
+            memoryEpoch: memoryEpoch,
+            historyStartIndex: 0,
+            metrics: TaskMetrics(instruction: newAssignment.instruction, utteranceReceivedAt: now)
+        )
+        let execution = SkillExecution(name: name, source: script, statements: statements)
+        emit(.acting(.runScript(script), detail: "技能：\(name)"))
+        startWork { await self.run(turn, skill: execution) }
+    }
+
     /// Halts the current task and any countdown. The loop stays ready for the next utterance.
     public func stop() {
         dismiss(showing: .halted("Stopped", detail: ""))
@@ -404,11 +435,15 @@ public actor AgentLoop {
     // MARK: - Turns
 
     /// Runs one turn to its end, reports its outcome and metrics, then returns to listening.
-    private func run(_ start: Turn) async {
+    private func run(_ start: Turn, skill: SkillExecution? = nil) async {
         var turn = start
         do {
             try Task.checkCancellation()
-            try await pursue(&turn)
+            if let skill {
+                try await pursueSkill(skill, turn: &turn)
+            } else {
+                try await pursue(&turn)
+            }
             turn.metrics.outcome = .done
         } catch {
             if turn.isDone {
@@ -450,6 +485,75 @@ public actor AgentLoop {
             return
         }
         await returnToListening()
+    }
+
+    private func pursueSkill(_ skill: SkillExecution, turn: inout Turn) async throws {
+        let initialObservation = try await firstLook()
+        if !initialObservation.appBundleID.isEmpty { turn.lastAppBundleID = initialObservation.appBundleID }
+        emit(.acting(.runScript(skill.source), detail: "技能：\(skill.name)"))
+
+        var scriptLimits = ScriptEngine.Limits()
+        if config.maxActions > 0 {
+            scriptLimits.maxTotalSteps = min(scriptLimits.maxTotalSteps, config.maxActions)
+        }
+        let resolvedLimits = scriptLimits
+        let scriptResult = try await onPhone {
+            try await ScriptEngine.execute(
+                skill.statements,
+                phone: self.phone,
+                clock: self.clock,
+                initialObservation: initialObservation,
+                limits: resolvedLimits
+            )
+        }
+
+        for note in scriptResult.collectedNotes {
+            assignment?.appendNote(note)
+        }
+        for step in scriptResult.completedSteps {
+            record(step, for: turn.assignmentID)
+        }
+        turn.metrics.actions += scriptResult.stepsExecuted
+        if scriptResult.stepsExecuted > 0 {
+            if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
+            unsettledSince = clock.now()
+            lastTouchDrewItsScreen = false
+        }
+        if !scriptResult.lastObservation.appBundleID.isEmpty {
+            turn.lastAppBundleID = scriptResult.lastObservation.appBundleID
+        }
+
+        switch scriptResult.outcome {
+        case .completed:
+            turn.lastSuccessfulScript = skill.source
+            turn.metrics.reusableScript = skill.source
+            let summary = "已完成技能：\(skill.name)"
+            record(CompletedStep(action: .done(summary: summary)), for: turn.assignmentID)
+            end(turn.assignmentID)
+            turn.doneSummary = summary
+            turn.isDone = true
+            emit(.done(summary))
+
+        case .interruptedByRisk(let risk, let pendingAction, let originalAction, let targetLabel, let riskObs):
+            if config.confirmationSeconds > 0 {
+                try await countDown(to: risk)
+            }
+            emit(.acting(originalAction, detail: "技能：\(skill.name)"))
+            if case .tap = pendingAction {
+                try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
+            } else {
+                try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
+            }
+            turn.forceScreenshotNextLook = true
+            turn.pendingRecoveryHint = "saved skill '\(skill.name)' paused for risk confirmation on '\(targetLabel)', which was confirmed and executed; inspect the screen to verify completion or finish remaining steps"
+            try await pursue(&turn)
+
+        case .abortedStuck(let reason), .abortedLimit(let reason), .failed(let reason):
+            record(CompletedStep(action: .runScript(skill.source), outcome: "skill fallback: \(reason)"), for: turn.assignmentID)
+            turn.forceScreenshotNextLook = true
+            turn.pendingRecoveryHint = "saved skill '\(skill.name)' stopped (\(reason)); inspect screenshot and complete the user's request from here"
+            try await pursue(&turn)
+        }
     }
 
     /// Looks, asks and acts until the model says `done`. Throws `TaskFailure` for a failure and
@@ -722,6 +826,18 @@ public actor AgentLoop {
                         }
                     }
                     record(CompletedStep(action: action), for: turn.assignmentID)
+                    if turn.metrics.reusableScript == nil {
+                        if let script = turn.lastSuccessfulScript {
+                            turn.metrics.reusableScript = script
+                        } else if let current = assignment, current.id == turn.assignmentID {
+                            let startIndex = min(turn.historyStartIndex, current.history.count)
+                            turn.metrics.reusableScript = ScriptEngine.synthesizeScript(from: Array(current.history[startIndex...]))
+                        }
+                    }
+                    if var proposal = turn.metrics.savedSkillProposal, proposal.summary.isEmpty {
+                        proposal.summary = turn.answer ?? summary
+                        turn.metrics.savedSkillProposal = proposal
+                    }
                     end(turn.assignmentID)
                     turn.doneSummary = summary
                     turn.isDone = true
@@ -844,6 +960,28 @@ public actor AgentLoop {
                         turn.forceScreenshotNextLook = true
                         turn.pendingRecoveryHint = "script stopped (\(reason)); inspect screenshot and decide next step"
                         return .lookAgain(afterTouching: false)
+                    }
+                case .saveSkill(let name, let triggers):
+                    let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let stepsForSkill = assignment.map { current -> [CompletedStep] in
+                        let startIndex = min(turn.historyStartIndex, current.history.count)
+                        return Array(current.history[startIndex...])
+                    } ?? []
+                    let candidateScript = turn.lastSuccessfulScript ?? ScriptEngine.synthesizeScript(from: stepsForSkill)
+                    if !cleanName.isEmpty, let script = candidateScript, (try? ScriptEngine.parse(script)) != nil {
+                        let cleanTriggers = triggers
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        turn.metrics.savedSkillProposal = SavedSkillProposal(
+                            name: cleanName,
+                            triggers: cleanTriggers.isEmpty ? [cleanName] : cleanTriggers,
+                            dslScript: script,
+                            summary: turn.answer ?? turn.doneSummary ?? heard(in: turn)
+                        )
+                        turn.metrics.reusableScript = script
+                        record(CompletedStep(action: action), for: turn.assignmentID)
+                    } else {
+                        record(CompletedStep(action: action, outcome: "skipped: no reusable script or workflow yet"), for: turn.assignmentID)
                     }
                 case .confirm(let what):
                     announcedRisk = what
@@ -1172,7 +1310,7 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .plan, .note, .needHelp, .runScript, .confirm, .type, .clearText, .enter, .openURL:
+        case .done, .say, .plan, .note, .needHelp, .runScript, .saveSkill, .confirm, .type, .clearText, .enter, .openURL:
             return true
         case .wait, .swipe, .home:
             return false
@@ -1758,4 +1896,11 @@ private struct Glance {
     let startedAt: Date
     /// The look and when it came back.
     let look: Task<(seen: Observation, finishedAt: Date), Error>
+}
+
+/// Parsed saved skill ready for direct local execution inside `AgentLoop`.
+private struct SkillExecution: Sendable {
+    let name: String
+    let source: String
+    let statements: [ScriptEngine.Statement]
 }

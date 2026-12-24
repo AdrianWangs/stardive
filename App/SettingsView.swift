@@ -59,10 +59,34 @@ struct SettingsView: View {
                         .padding(.vertical, 5)
                     }
                     .accessibilityIdentifier("user-context")
+                    NavigationLink {
+                        SkillsView(store: session.skillStore)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.purple, in: .rect(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("技能库")
+                                Text("管理已保存的本地快捷技能（只读查看 / 开关 / 删除）")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text("\(session.skillStore.skills.count) 个")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                    .accessibilityIdentifier("saved-skills")
                 } header: {
-                    Text("AI 个人上下文")
+                    Text("AI 个人上下文与技能")
                 } footer: {
-                    Text("填写常用地址、饮食口味、预算、常用 App 或固定操作规则，每次决策都会提供给 AI，点外卖、打车、网购更顺手且不易拒答。")
+                    Text("填写常用地址、饮食口味、预算、常用 App 或固定操作规则，每次决策都会提供给 AI；高频流程也可沉淀至技能库零延迟本地复现。")
                 }
 
                 Section {

@@ -157,7 +157,7 @@ public struct ActionLineParser: Sendable {
     private static let keywords: Set<String> = [
         "tap", "tap_xy", "tap_text", "scroll_to_text", "double_tap", "long_press",
         "clear_text", "type", "enter", "swipe", "home", "open", "open_url", "wait",
-        "plan", "note", "need_help", "run_script", "script", "confirm", "say", "done",
+        "plan", "note", "need_help", "run_script", "script", "save_skill", "confirm", "say", "done",
     ]
 
     /// The actions on `line`: the pieces of a split line when there are two or more and every
@@ -202,7 +202,7 @@ public struct ActionLineParser: Sendable {
 
     private static func carriesText(_ action: Action) -> Bool {
         switch action {
-        case .type, .say, .open, .openURL, .tapText, .scrollToText, .plan, .note, .needHelp, .runScript, .confirm, .done: true
+        case .type, .say, .open, .openURL, .tapText, .scrollToText, .plan, .note, .needHelp, .runScript, .saveSkill, .confirm, .done: true
         default: false
         }
     }

@@ -102,11 +102,21 @@ final class SessionController: ObservableObject {
         let id: UUID
         let role: Role
         let text: String
+        var reusableScript: String?
+        var savedSkillID: UUID?
 
-        init(id: UUID = UUID(), role: Role, text: String) {
+        init(
+            id: UUID = UUID(),
+            role: Role,
+            text: String,
+            reusableScript: String? = nil,
+            savedSkillID: UUID? = nil
+        ) {
             self.id = id
             self.role = role
             self.text = text
+            self.reusableScript = reusableScript
+            self.savedSkillID = savedSkillID
         }
     }
 
@@ -408,6 +418,7 @@ final class SessionController: ObservableObject {
     }
 
     let actionCatalog = ActionCatalog()
+    let skillStore = SkillStore.shared
     @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(actionChoice.rawValue, forKey: "actionModel") }
     }
@@ -1051,16 +1062,81 @@ final class SessionController: ObservableObject {
         work.append(Task { [weak self] in
             for await metrics in loop.metrics {
                 guard !Task.isCancelled else { break }
-                self?.lastTask = metrics
-                let early = metrics.startedEarlyBy > 0
-                    ? String(format: ", started %.2f s before the sentence ended (%d early calls)", metrics.startedEarlyBy, metrics.earlyModelCalls)
-                    : ""
-                self?.log.add("task \(metrics.outcome): \(metrics.actions) actions, \(metrics.modelCalls) model calls, \(String(format: "%.2f", metrics.totalTime)) s after the sentence\(early)")
+                self?.handleMetrics(metrics)
             }
         })
     }
 
+    private func handleMetrics(_ metrics: TaskMetrics) {
+        lastTask = metrics
+        let early = metrics.startedEarlyBy > 0
+            ? String(format: ", started %.2f s before the sentence ended (%d early calls)", metrics.startedEarlyBy, metrics.earlyModelCalls)
+            : ""
+        log.add("task \(metrics.outcome): \(metrics.actions) actions, \(metrics.modelCalls) model calls, \(String(format: "%.2f", metrics.totalTime)) s after the sentence\(early)")
+
+        if let proposal = metrics.savedSkillProposal {
+            let saved = skillStore.save(
+                name: proposal.name,
+                triggerPhrases: proposal.triggers,
+                summary: proposal.summary,
+                dslScript: proposal.dslScript
+            )
+            log.add("saved skill from model proposal: \(saved.name)")
+            if let index = transcript.lastIndex(where: { $0.role == .user }) {
+                transcript[index].reusableScript = saved.dslScript
+                transcript[index].savedSkillID = saved.id
+            }
+            return
+        }
+
+        if metrics.outcome == .done,
+           let script = metrics.reusableScript,
+           let index = transcript.lastIndex(where: { $0.role == .user }),
+           transcript[index].savedSkillID == nil {
+            if let existing = skillStore.match(utterance: transcript[index].text) {
+                transcript[index].reusableScript = script
+                transcript[index].savedSkillID = existing.id
+            } else {
+                transcript[index].reusableScript = script
+            }
+        }
+    }
+
+    @discardableResult
+    func saveSkillFromTranscript(entryID: UUID) -> SavedSkill? {
+        guard let index = transcript.firstIndex(where: { $0.id == entryID }),
+              let script = transcript[index].reusableScript,
+              !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let instruction = transcript[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = instruction.count > 22 ? String(instruction.prefix(21)) + "…" : (instruction.isEmpty ? "快捷技能" : instruction)
+        let saved = skillStore.save(
+            name: name,
+            triggerPhrases: instruction.isEmpty ? [name] : [instruction],
+            summary: lastReply.isEmpty ? instruction : lastReply,
+            dslScript: script
+        )
+        transcript[index].savedSkillID = saved.id
+        log.add("saved skill from transcript: \(saved.name)")
+        return saved
+    }
+
     // MARK: - Events
+
+    private func dispatchUtterance(_ text: String, to loop: AgentLoop) async {
+        if let skill = skillStore.match(utterance: text) {
+            skillStore.recordRun(skill.id)
+            log.add("matched saved skill '\(skill.name)' for utterance")
+            if let index = transcript.lastIndex(where: { $0.role == .user }) {
+                transcript[index].reusableScript = skill.dslScript
+                transcript[index].savedSkillID = skill.id
+            }
+            await loop.runSkill(name: skill.name, script: skill.dslScript, fallbackInstruction: text)
+            return
+        }
+        await loop.handle(utterance: text)
+    }
 
     private func receive(_ event: SpeechEvent, from loop: AgentLoop) async {
         guard self.loop === loop else { return }
@@ -1080,7 +1156,7 @@ final class SessionController: ObservableObject {
                 transcript.append(TranscriptEntry(role: .user, text: text))
             }
             log.add("heard: \(text)")
-            await loop.handle(utterance: text)
+            await dispatchUtterance(text, to: loop)
         case .failed(let reason):
             log.add("speech failed: \(reason)")
             problem = L10n.translateSystemMessage(reason)
@@ -1095,7 +1171,7 @@ final class SessionController: ObservableObject {
         utterances.append(text)
         transcript.append(TranscriptEntry(role: .user, text: text))
         log.add("injected: \(text)")
-        await loop.handle(utterance: text)
+        await dispatchUtterance(text, to: loop)
     }
 
     /// Sends an unfinished transcript through the loop as if the user were still speaking. For tests.

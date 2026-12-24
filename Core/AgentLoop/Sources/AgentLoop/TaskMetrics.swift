@@ -1,6 +1,21 @@
 import Foundation
 import StardiveProtocol
 
+/// A reusable skill proposed by the model (`save_skill`) at the end of a task.
+public struct SavedSkillProposal: Sendable, Equatable {
+    public var name: String
+    public var triggers: [String]
+    public var dslScript: String
+    public var summary: String
+
+    public init(name: String, triggers: [String], dslScript: String, summary: String = "") {
+        self.name = name
+        self.triggers = triggers
+        self.dslScript = dslScript
+        self.summary = summary
+    }
+}
+
 /// How fast one task ran. A task is the work started by one utterance; a correction that
 /// interrupts it starts a new task with its own metrics.
 public struct TaskMetrics: Sendable, Equatable {
@@ -39,6 +54,11 @@ public struct TaskMetrics: Sendable, Equatable {
     /// The timing of each model call that ran to its end, in order. A call the loop stopped
     /// reading early (an interruption, or a batch that went stale) reports none.
     public var modelTimings: [ModelTiming]
+    /// Skill explicitly proposed by the model via `save_skill`, if any.
+    public var savedSkillProposal: SavedSkillProposal?
+    /// Validated reusable Mini-DSL script produced during this task (either executed directly or
+    /// synthesized from completed portable steps), enabling one-tap "Save as Skill" in the UI.
+    public var reusableScript: String?
 
     init(instruction: String, utteranceReceivedAt: Date) {
         self.instruction = instruction
@@ -50,5 +70,7 @@ public struct TaskMetrics: Sendable, Equatable {
         self.actions = 0
         self.totalTime = 0
         self.modelTimings = []
+        self.savedSkillProposal = nil
+        self.reusableScript = nil
     }
 }

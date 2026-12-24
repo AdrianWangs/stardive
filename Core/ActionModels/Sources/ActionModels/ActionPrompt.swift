@@ -39,6 +39,7 @@ public enum ActionPrompt {
         note "<key fact>"       save important findings (prices, shop names, addresses, progress) to your persistent scratchpad
         need_help "<reason>"    pause and notify the user ONLY when blocked by Face ID, CAPTCHA, SMS code, or login you cannot pass
         script { ... }          run a local Mini-DSL script with zero model latency for loops, conditional popups, or batch collection
+        save_skill "<name>" "<trigger1|trigger2>" save the latest succeeded workflow/script as a reusable local skill
         confirm "<what>"        announce a risky action before it
         say "<text>"            a short answer for the user
         done "<few words>"      the instruction is complete

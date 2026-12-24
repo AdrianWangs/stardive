@@ -53,6 +53,8 @@ public enum ActionLine {
             return quoted(argument).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .runScript($0) }
         case "script":
             return inlineScriptBlock(argument).map { .runScript($0) }
+        case "save_skill", "save-skill", "saveskill":
+            return saveSkill(argument)
         case "confirm": return textArgument(argument).map { .confirm(what: $0) }
         case "say": return textArgument(argument).flatMap { $0.isEmpty ? nil : .say(text: $0) }
         case "done": return textArgument(argument).map { .done(summary: $0) }
@@ -81,6 +83,8 @@ public enum ActionLine {
         case .note(let text): "note \(quote(text))"
         case .needHelp(let reason): "need_help \(quote(reason))"
         case .runScript(let source): "run_script \(quote(source))"
+        case .saveSkill(let name, let triggers):
+            "save_skill \(quote(name)) \(quote(triggers.joined(separator: "|")))"
         case .confirm(let what): "confirm \(quote(what))"
         case .say(let text): "say \(quote(text))"
         case .done(let summary): summary.isEmpty ? "done" : "done \(quote(summary))"
@@ -132,6 +136,49 @@ public enum ActionLine {
         guard trimmed.first == "{", trimmed.last == "}", trimmed.count >= 2 else { return nil }
         let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         return inner.isEmpty ? nil : inner
+    }
+
+    /// Parses `save_skill "<name>" "<trigger1|trigger2>"` (second arg optional; defaults to `[name]`).
+    private static func saveSkill(_ argument: Substring) -> Action? {
+        var remaining = argument.drop { $0.isWhitespace }
+        guard let (rawName, afterName) = consumeQuoted(remaining) else {
+            guard let bare = textArgument(remaining)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bare.isEmpty else { return nil }
+            return .saveSkill(name: bare, triggers: [bare])
+        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        remaining = afterName.drop { $0.isWhitespace || $0 == "," || $0 == ":" }
+        var triggers: [String] = []
+        if let (rawTriggers, _) = consumeQuoted(remaining) {
+            triggers = rawTriggers
+                .split(whereSeparator: { "|｜,，".contains($0) })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if triggers.isEmpty { triggers = [name] }
+        return .saveSkill(name: name, triggers: triggers)
+    }
+
+    private static func consumeQuoted(_ text: Substring) -> (value: String, rest: Substring)? {
+        guard let opening = text.first, isQuote(opening) else { return nil }
+        let closers = isDoubleQuote(opening) ? doubleQuotes : singleQuotes
+        let body = text.dropFirst()
+        var index = body.startIndex
+        var escaped = false
+        while index < body.endIndex {
+            let ch = body[index]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if closers.contains(ch) {
+                let value = unescape(body[..<index])
+                return (value, body[body.index(after: index)...])
+            }
+            index = body.index(after: index)
+        }
+        return nil
     }
 
     /// Quoted text, or the bare argument without trailing punctuation.

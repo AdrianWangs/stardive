@@ -129,6 +129,64 @@ public enum ScriptEngine {
         return lines
     }
 
+    /// Synthesizes a portable Mini-DSL script from completed workflow steps (e.g. for one-tap
+    /// "Save as Skill" after a multi-step task succeeds). Returns `nil` when fewer than 2
+    /// portable actions were completed or the resulting script fails validation.
+    public static func synthesizeScript(from steps: [CompletedStep]) -> String? {
+        var lines: [String] = []
+        for step in steps {
+            guard step.outcome.isEmpty || step.outcome == "ok" else { continue }
+            switch step.action {
+            case .open(let app):
+                let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { lines.append("open \"\(escapeString(trimmed))\"") }
+            case .openURL(let url):
+                let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { lines.append("open_url \"\(escapeString(trimmed))\"") }
+            case .tapText(let label):
+                let trimmed = (step.target.isEmpty ? label : step.target).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { lines.append("tap_text \"\(escapeString(trimmed))\"") }
+            case .scrollToText(let label):
+                let trimmed = (step.target.isEmpty ? label : step.target).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { lines.append("scroll_to_text \"\(escapeString(trimmed))\"") }
+            case .tap, .tapPoint, .doubleTap, .longPress:
+                let target = step.target.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !target.isEmpty, target != "unlabelled key" {
+                    lines.append("tap_text \"\(escapeString(target))\"")
+                }
+            case .type(let text):
+                lines.append("type \"\(escapeString(text))\"")
+            case .clearText:
+                lines.append("clear_text")
+            case .enter:
+                lines.append("enter")
+            case .swipe(let direction):
+                lines.append("swipe \(direction.rawValue)")
+            case .wait(let seconds):
+                let clamped = max(0, min(seconds, Limits.maxSingleWaitSeconds))
+                lines.append("wait \(formatNumber(clamped))")
+            case .note(let text):
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { lines.append("note \"\(escapeString(trimmed))\"") }
+            default:
+                break
+            }
+        }
+        guard lines.count >= 2 else { return nil }
+        let source = lines.joined(separator: "\n")
+        guard (try? parse(source)) != nil else { return nil }
+        return source
+    }
+
+    private static func escapeString(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\n")
+    }
+
     /// Executes a parsed Mini-DSL script against `phone` using `clock` under strict safety bounds.
     public static func execute(
         _ statements: [Statement],
