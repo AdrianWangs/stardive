@@ -260,57 +260,6 @@ public enum GeminiActionPreset: String, CaseIterable, Sendable {
     }
 }
 
-/// Adaptive request timeout and output-token budgets based on reasoning effort and dual-model role.
-/// Prevents reasoning models (which spend hidden tokens before emitting the first action line) from
-/// hitting premature 20–25s idle timeouts or exhausting a tiny 2000-token output cap on thinking.
-public enum ActionModelBudgets {
-    public static func timeout(
-        forEffort effort: String?,
-        isPlanner: Bool,
-        base: TimeInterval = 30
-    ) -> TimeInterval {
-        let level = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let target: TimeInterval
-        switch level {
-        case "xhigh", "max":
-            target = isPlanner ? 95 : 75
-        case "high":
-            target = isPlanner ? 85 : 65
-        case "medium":
-            target = isPlanner ? 65 : 45
-        case "low", "minimal":
-            target = isPlanner ? 45 : 30
-        case "none", "off":
-            target = isPlanner ? 35 : 25
-        default:
-            target = isPlanner ? 60 : 35
-        }
-        return max(base, target)
-    }
-
-    public static func maxOutputTokens(
-        forEffort effort: String?,
-        isPlanner: Bool,
-        base: Int = 2000
-    ) -> Int {
-        let level = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let target: Int
-        switch level {
-        case "xhigh", "max", "high":
-            target = 8192
-        case "medium":
-            target = isPlanner ? 6144 : 4096
-        case "low", "minimal":
-            target = isPlanner ? 4096 : 3072
-        case "none", "off":
-            target = isPlanner ? 3072 : 2000
-        default:
-            target = isPlanner ? 4096 : 3072
-        }
-        return max(base, target)
-    }
-}
-
 extension ChatCompletionsActionModel {
     /// Recommended lower-latency reasoning effort for responsive per-step UI decisions.
     public static let defaultFastReasoningEffort = "low"
@@ -376,51 +325,40 @@ extension ChatCompletionsActionModel {
     public static func openRouterModel(
         id: String, apiKey: String, routing: OpenRouterRouting? = nil,
         effort: String? = nil, providerTag: String? = nil,
-        reasoningProfile: ReasoningEffortProfile? = nil,
-        timeout: TimeInterval? = nil,
-        maxTokens: Int? = nil
+        reasoningProfile: ReasoningEffortProfile? = nil
     ) -> ChatCompletionsActionModel {
         var config = Configuration(
             endpoint: openRouter, apiKey: apiKey, model: id,
-            extraBody: ["max_tokens": .integer(maxTokens ?? 2000), "usage": ["include": true]],
+            extraBody: ["max_tokens": 8192, "usage": ["include": true]],
+            timeout: 90,
             coordinates: ModelCoordinates.preferred(forModelID: id)
         )
         switch ActionPreset(rawValue: id) {
         case .deepSeek:
             config.name = "deepseek-v4.1-flash"
-            config.timeout = 8
             config.extraBody["provider"] = [
                 "order": ["modal/fast", "fireworks/ultrafast", "particle-ai/us/fast"],
                 "allow_fallbacks": false
             ]
         case .qwen4:
             config.name = "qwen4-35b-a3b"
-            config.timeout = 12
         case .glmFlash:
             config.name = "glm-5.3-flash"
-            config.timeout = 12
         case .gpt6Luna:
             config.name = "gpt-6-luna"
-            config.timeout = 12
         case .mimoFlash:
             config.name = "mimo-v2.6-flash"
-            config.timeout = 12
         case .gemini38Flash:
             config.name = "gemini-3.8-flash"
-            config.timeout = 15
         case .terra:
             config.name = "gpt-6.1-terra"
-            config.timeout = 15
             config.extraBody["provider"] = ["order": ["openai/fast", "openai"], "allow_fallbacks": false]
         case .gpt62Sol:
             config.name = "gpt-6.2-sol"
-            config.timeout = 20
         case .sonnet56:
             config.name = "claude-sonnet-5.6"
-            config.timeout = 20
         case .gemini:
             config.name = "gemini-3.5-flash"
-            config.timeout = 15
         case .opus56:
             config.name = "claude-opus-5.6"
         case .gpt63Astra:
@@ -452,9 +390,6 @@ extension ChatCompletionsActionModel {
         ) {
             config.extraBody["reasoning"] = ["effort": .string(effort)]
         }
-        if let timeout {
-            config.timeout = max(config.timeout, timeout)
-        }
         return ChatCompletionsActionModel(config)
     }
 
@@ -466,13 +401,11 @@ extension ChatCompletionsActionModel {
         apiKey: String,
         baseURL: URL = URL(string: "https://api.openai.com/v1")!,
         effort: String? = nil,
-        reasoningProfile: ReasoningEffortProfile? = nil,
-        timeout: TimeInterval? = nil,
-        maxTokens: Int? = nil
+        reasoningProfile: ReasoningEffortProfile? = nil
     ) -> ChatCompletionsActionModel {
         let endpoint = baseURL.appending(path: "chat/completions")
         var extra: [String: JSONValue] = [
-            "max_completion_tokens": .integer(maxTokens ?? 2000),
+            "max_completion_tokens": 8192,
             "stream_options": ["include_usage": true],
         ]
         if let effort = ReasoningEffortProfile.sanitizeForRequest(
@@ -489,7 +422,7 @@ extension ChatCompletionsActionModel {
             model: id,
             name: "openai/\(id)",
             extraBody: extra,
-            timeout: timeout ?? 30,
+            timeout: 90,
             coordinates: .points
         ))
     }
@@ -502,13 +435,11 @@ extension ChatCompletionsActionModel {
         apiKey: String,
         baseURL: URL = URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")!,
         effort: String? = nil,
-        reasoningProfile: ReasoningEffortProfile? = nil,
-        timeout: TimeInterval? = nil,
-        maxTokens: Int? = nil
+        reasoningProfile: ReasoningEffortProfile? = nil
     ) -> ChatCompletionsActionModel {
         let endpoint = baseURL.appending(path: "chat/completions")
         var extra: [String: JSONValue] = [
-            "max_tokens": .integer(maxTokens ?? 2000),
+            "max_tokens": 8192,
             "stream_options": ["include_usage": true],
         ]
         if let effort = ReasoningEffortProfile.sanitizeForRequest(
@@ -525,7 +456,7 @@ extension ChatCompletionsActionModel {
             model: id,
             name: "gemini/\(id)",
             extraBody: extra,
-            timeout: timeout ?? 30,
+            timeout: 90,
             coordinates: .normalized1000
         ))
     }

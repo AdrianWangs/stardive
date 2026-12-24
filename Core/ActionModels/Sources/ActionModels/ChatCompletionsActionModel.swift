@@ -42,7 +42,7 @@ public struct ChatCompletionsActionModel: ActionModel {
             model: String,
             name: String? = nil,
             extraBody: [String: JSONValue] = [:],
-            timeout: TimeInterval = 30,
+            timeout: TimeInterval = 90,
             sendsScreenshot: Bool = true,
             coordinates: ModelCoordinates = .points
         ) {
@@ -65,8 +65,7 @@ public struct ChatCompletionsActionModel: ActionModel {
     public init(_ configuration: Configuration) {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.timeoutIntervalForRequest = configuration.timeout
-        // Keep idle-gap timeout tight while allowing active reasoning/streaming replies to finish.
-        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2.5, 90)
+        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2, 180)
         sessionConfiguration.waitsForConnectivity = false
         sessionConfiguration.httpMaximumConnectionsPerHost = 4
         self.init(configuration, session: URLSession(configuration: sessionConfiguration))

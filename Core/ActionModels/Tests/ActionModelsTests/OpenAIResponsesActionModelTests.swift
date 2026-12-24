@@ -32,7 +32,7 @@ final class OpenAIResponsesActionModelTests: XCTestCase {
         XCTAssertEqual(json["model"] as? String, "gpt-6.1-terra")
         XCTAssertEqual(json["stream"] as? Bool, true)
         XCTAssertEqual(json["store"] as? Bool, false)
-        XCTAssertEqual(json["max_output_tokens"] as? Int, 2000)
+        XCTAssertEqual(json["max_output_tokens"] as? Int, 8192)
         XCTAssertEqual((json["reasoning"] as? [String: Any])?["effort"] as? String, "low")
         XCTAssertEqual(json["instructions"] as? String, ActionPrompt.system(coordinates: .points))
 
@@ -99,7 +99,7 @@ final class OpenAIResponsesActionModelTests: XCTestCase {
         XCTAssertEqual(req.url?.absoluteString, "https://api.openai.com/v1/chat/completions")
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(req.httpBody)) as? [String: Any])
         XCTAssertEqual(json["model"] as? String, "gpt-6-luna")
-        XCTAssertEqual(json["max_completion_tokens"] as? Int, 2000)
+        XCTAssertEqual(json["max_completion_tokens"] as? Int, 8192)
         XCTAssertNil(json["max_tokens"])
         XCTAssertEqual(json["reasoning_effort"] as? String, "low")
     }

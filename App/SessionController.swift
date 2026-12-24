@@ -1208,11 +1208,10 @@ final class SessionController: ObservableObject {
 
     /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
-        try makeModel(for: actionChoice, namespace: "", isPlanner: false)
+        try makeModel(for: actionChoice, namespace: "")
     }
 
-    /// Builds the optional Planner ("brain") model with generous reasoning timeout/token budgets
-    /// and automatic `FallbackActionModel` protection back to the Fast Actor if Planner fails.
+    /// Builds the optional Planner model and wraps it with automatic fallback to Fast Actor.
     private func makePlannerModel(fallback actorModel: any ActionModel) throws -> (any ActionModel)? {
         guard dualModelEnabled else { return nil }
         let actorEffort = actionCatalog.resolvedEffort(for: actionChoice, namespace: "")
@@ -1222,11 +1221,11 @@ final class SessionController: ObservableObject {
         if plannerChoice == actionChoice && plannerEffort == actorEffort && plannerProvider == actorProvider {
             return nil
         }
-        let rawPlanner = try makeModel(for: plannerChoice, namespace: "planner", isPlanner: true)
+        let rawPlanner = try makeModel(for: plannerChoice, namespace: "planner")
         return FallbackActionModel(primary: rawPlanner, secondary: actorModel, rateLimitWindow: 60)
     }
 
-    private func makeModel(for choice: ActionChoice, namespace: String = "", isPlanner: Bool = false) throws -> any ActionModel {
+    private func makeModel(for choice: ActionChoice, namespace: String = "") throws -> any ActionModel {
         let log = log
         func loggedChat(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
             Task.detached(priority: .utility) { await model.warmUp() }
@@ -1241,55 +1240,45 @@ final class SessionController: ObservableObject {
         case .chatGPT(let modelID):
             guard ChatGPTAuth.isSignedIn else { throw Failure.chatGPTNotSignedIn }
             actionCatalog.reloadChatGPTModels()
-            let profile = actionCatalog.reasoningProfile(for: choice)
-            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
             let config = OpenAIResponsesActionModel.Configuration(
                 model: modelID,
                 name: "chatgpt/\(modelID)",
-                reasoningEffort: effort,
-                reasoningProfile: profile,
-                maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner),
-                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner)
+                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
             )
             let direct = OpenAIResponsesActionModel(config) { try await ChatGPTAuth.shared.validAccessToken() }
             return RetryingActionModel(loggedResponses(direct))
 
         case .openAI(let modelID):
             guard let key = SecretStore.get(.openai) else { throw Failure.missingKey("OpenAI 官方") }
-            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
-            let config = OpenAIResponsesActionModel.Configuration(
+            let direct = OpenAIResponsesActionModel(
                 baseURL: KeyProvider.resolvedOpenAIBaseURL(),
+                apiKey: key,
                 model: modelID,
                 name: "openai/\(modelID)",
-                reasoningEffort: effort,
-                reasoningProfile: actionCatalog.reasoningProfile(for: choice),
-                maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner),
-                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner)
+                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
             )
-            let direct = OpenAIResponsesActionModel(config) { key }
             return RetryingActionModel(loggedResponses(direct))
 
         case .gemini(let modelID):
             guard let key = SecretStore.get(.gemini) else { throw Failure.missingKey("Google Gemini 官方") }
-            let effort = actionCatalog.resolvedEffort(for: choice, namespace: namespace)
             let direct = ChatCompletionsActionModel.geminiModel(
                 id: modelID,
                 apiKey: key,
-                effort: effort,
-                reasoningProfile: actionCatalog.reasoningProfile(for: choice),
-                timeout: ActionModelBudgets.timeout(forEffort: effort, isPlanner: isPlanner),
-                maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: effort, isPlanner: isPlanner)
+                effort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
             )
             return RetryingActionModel(loggedChat(direct))
 
         case .model:
             guard let openRouter = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
-            let models = actionCatalog.actionModels(for: choice, apiKey: openRouter, namespace: namespace, isPlanner: isPlanner)
+            let models = actionCatalog.actionModels(for: choice, apiKey: openRouter, namespace: namespace)
             return RetryingActionModel(loggedChat(models.primary))
 
         case .automatic:
             if let openRouter = SecretStore.get(.openrouter) {
-                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter, namespace: namespace, isPlanner: isPlanner)
+                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter, namespace: namespace)
                 let primary = RetryingActionModel(loggedChat(models.primary))
                 if let fallback = models.fallback {
                     return FallbackActionModel(primary: primary, secondary: loggedChat(fallback))
@@ -1302,27 +1291,21 @@ final class SessionController: ObservableObject {
                 let primaryID = cached.first?.id ?? OpenAIActionPreset.gpt61Terra.rawValue
                 let fallbackID = cached.dropFirst().first?.id ?? OpenAIActionPreset.gpt6Luna.rawValue
                 let primaryProfile = actionCatalog.reasoningProfile(for: .chatGPT(primaryID))
-                let primaryEffort = primaryProfile.recommendedFastEffort
                 let primaryModel = OpenAIResponsesActionModel(.init(
                     model: primaryID,
                     name: "chatgpt/\(primaryID)",
-                    reasoningEffort: primaryEffort,
-                    reasoningProfile: primaryProfile,
-                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner),
-                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner)
+                    reasoningEffort: primaryProfile.recommendedFastEffort,
+                    reasoningProfile: primaryProfile
                 )) {
                     try await ChatGPTAuth.shared.validAccessToken()
                 }
                 if fallbackID != primaryID {
                     let fallbackProfile = actionCatalog.reasoningProfile(for: .chatGPT(fallbackID))
-                    let fallbackEffort = fallbackProfile.recommendedFastEffort
                     let fallbackModel = OpenAIResponsesActionModel(.init(
                         model: fallbackID,
                         name: "chatgpt/\(fallbackID)",
-                        reasoningEffort: fallbackEffort,
-                        reasoningProfile: fallbackProfile,
-                        maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner),
-                        timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner)
+                        reasoningEffort: fallbackProfile.recommendedFastEffort,
+                        reasoningProfile: fallbackProfile
                     )) {
                         try await ChatGPTAuth.shared.validAccessToken()
                     }
@@ -1335,43 +1318,33 @@ final class SessionController: ObservableObject {
             }
             if let openAIKey = SecretStore.get(.openai) {
                 let baseURL = KeyProvider.resolvedOpenAIBaseURL()
-                let primaryEffort = OpenAIActionPreset.gpt61Terra.defaultReasoningEffort
-                let fallbackEffort = OpenAIActionPreset.gpt6Luna.defaultReasoningEffort
-                let primaryModel = OpenAIResponsesActionModel(.init(
+                let primaryModel = OpenAIResponsesActionModel(
                     baseURL: baseURL,
+                    apiKey: openAIKey,
                     model: OpenAIActionPreset.gpt61Terra.rawValue,
-                    reasoningEffort: primaryEffort,
-                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner),
-                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner)
-                )) { openAIKey }
-                let fallbackModel = OpenAIResponsesActionModel(.init(
+                    reasoningEffort: OpenAIActionPreset.gpt61Terra.defaultReasoningEffort
+                )
+                let fallbackModel = OpenAIResponsesActionModel(
                     baseURL: baseURL,
+                    apiKey: openAIKey,
                     model: OpenAIActionPreset.gpt6Luna.rawValue,
-                    reasoningEffort: fallbackEffort,
-                    maxOutputTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner),
-                    timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner)
-                )) { openAIKey }
+                    reasoningEffort: OpenAIActionPreset.gpt6Luna.defaultReasoningEffort
+                )
                 return FallbackActionModel(
                     primary: RetryingActionModel(loggedResponses(primaryModel)),
                     secondary: loggedResponses(fallbackModel)
                 )
             }
             if let geminiKey = SecretStore.get(.gemini) {
-                let primaryEffort = GeminiActionPreset.gemini38Flash.defaultReasoningEffort
-                let fallbackEffort = GeminiActionPreset.gemini35FlashLite.defaultReasoningEffort
                 let primary = ChatCompletionsActionModel.geminiModel(
                     id: GeminiActionPreset.gemini38Flash.rawValue,
                     apiKey: geminiKey,
-                    effort: primaryEffort,
-                    timeout: ActionModelBudgets.timeout(forEffort: primaryEffort, isPlanner: isPlanner),
-                    maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: primaryEffort, isPlanner: isPlanner)
+                    effort: GeminiActionPreset.gemini38Flash.defaultReasoningEffort
                 )
                 let fallback = ChatCompletionsActionModel.geminiModel(
                     id: GeminiActionPreset.gemini35FlashLite.rawValue,
                     apiKey: geminiKey,
-                    effort: fallbackEffort,
-                    timeout: ActionModelBudgets.timeout(forEffort: fallbackEffort, isPlanner: isPlanner),
-                    maxTokens: ActionModelBudgets.maxOutputTokens(forEffort: fallbackEffort, isPlanner: isPlanner)
+                    effort: GeminiActionPreset.gemini35FlashLite.defaultReasoningEffort
                 )
                 return FallbackActionModel(
                     primary: RetryingActionModel(loggedChat(primary)),

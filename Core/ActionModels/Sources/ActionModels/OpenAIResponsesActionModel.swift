@@ -31,8 +31,8 @@ public struct OpenAIResponsesActionModel: ActionModel {
             name: String? = nil,
             reasoningEffort: String? = nil,
             reasoningProfile: ReasoningEffortProfile? = nil,
-            maxOutputTokens: Int = 2000,
-            timeout: TimeInterval = 25,
+            maxOutputTokens: Int = 8192,
+            timeout: TimeInterval = 90,
             sendsScreenshot: Bool = true,
             coordinates: ModelCoordinates = .points
         ) {
@@ -62,7 +62,7 @@ public struct OpenAIResponsesActionModel: ActionModel {
         name: String? = nil,
         reasoningEffort: String? = nil,
         reasoningProfile: ReasoningEffortProfile? = nil,
-        timeout: TimeInterval = 25
+        timeout: TimeInterval = 90
     ) {
         self.init(
             Configuration(
@@ -81,8 +81,7 @@ public struct OpenAIResponsesActionModel: ActionModel {
     public init(_ configuration: Configuration, tokenProvider: @escaping @Sendable () async throws -> String) {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.timeoutIntervalForRequest = configuration.timeout
-        // Allow long reasoning + streaming completion without killing an active stream mid-output.
-        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2.5, 90)
+        sessionConfiguration.timeoutIntervalForResource = max(configuration.timeout * 2, 180)
         sessionConfiguration.waitsForConnectivity = false
         sessionConfiguration.httpMaximumConnectionsPerHost = 4
         self.init(configuration, tokenProvider: tokenProvider, session: URLSession(configuration: sessionConfiguration))
