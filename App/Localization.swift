@@ -25,6 +25,7 @@ enum L10n {
         case "Planning": return "规划中"
         case "Noting": return "记录中"
         case "Needs Help": return "需要协助"
+        case "Running Script": return "执行脚本中"
         case "Confirming": return "待确认"
         case "Answering": return "回答中"
         case "Done": return "已完成"

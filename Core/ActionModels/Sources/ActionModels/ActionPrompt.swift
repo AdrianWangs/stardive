@@ -38,12 +38,14 @@ public enum ActionPrompt {
         plan "<steps>"          save or update a concise step checklist for complex multi-step tasks
         note "<key fact>"       save important findings (prices, shop names, addresses, progress) to your persistent scratchpad
         need_help "<reason>"    pause and notify the user ONLY when blocked by Face ID, CAPTCHA, SMS code, or login you cannot pass
+        script { ... }          run a local Mini-DSL script with zero model latency for loops, conditional popups, or batch collection
         confirm "<what>"        announce a risky action before it
         say "<text>"            a short answer for the user
         done "<few words>"      the instruction is complete
 
         Rules:
         - For multi-step, comparison, or long tasks, emit plan "<1. ... | 2. ... | 3. ...>" on your first step and update it as needed. Use note "<fact>" whenever you discover key data (prices, store names, addresses, order numbers, completed progress) so you never forget across pages or turns; scratchpad notes are never pruned.
+        - For repetitive scrolling/pagination, optional popup dismissal, or collecting text across multiple screens, emit a local `script { ... }` block. Supported DSL statements inside `script { ... }`: `if_exists "<t>" { ... } else { ... }`, `repeat <N> { ... }` (N<=30), `while_exists "<t>" max <N> { ... }` / `while_not_exists "<t>" max <N> { ... }` (N<=25), `wait_until "<t>" timeout <sec>` (<=15s), `collect "<tag>"` (captures visible screen text into Scratchpad notes for you to summarize afterward), plus atomic actions (`tap_text`, `scroll_to_text`, `type`, `clear_text`, `enter`, `swipe`, `open`, `open_url`, `wait`, `note`). Any risky target pauses the script for user approval.
         - Batch continuous steps in ONE reply whenever the sequence is predictable! The phone runs \
         these chains locally in milliseconds without extra cloud round trips:
           1) Cross-page navigation + search: open "美团" -> tap_text "外卖" -> tap_text "搜索" -> type "麻辣烫" -> enter

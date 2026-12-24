@@ -609,6 +609,9 @@ public struct SessionMemory: Sendable, Equatable {
                 let target = Self.singleLine(step.target.isEmpty ? label : step.target)
                 let suffix = isFailure ? " [\(Self.clip(step.outcome, max: 40))]" : ""
                 tokens.append(Token(text: "tap \"\(Self.clip(target, max: 35))\"\(suffix)", highSignal: isFailure))
+            case .runScript:
+                let suffix = isFailure ? " [\(Self.clip(step.outcome, max: 40))]" : ""
+                tokens.append(Token(text: "script\(suffix)", highSignal: true))
             }
             index += 1
         }
@@ -701,7 +704,7 @@ public struct SessionMemory: Sendable, Equatable {
     private static func stepPriority(_ step: CompletedStep) -> Int {
         if step.outcome != "ok" && !step.outcome.isEmpty { return 2 }
         switch step.action {
-        case .open, .openURL, .type, .enter, .home, .plan, .note, .needHelp, .say, .done:
+        case .open, .openURL, .type, .enter, .home, .plan, .note, .needHelp, .runScript, .say, .done:
             return 2
         case .tap, .tapPoint, .doubleTap, .longPress:
             return step.target.isEmpty ? 0 : 1

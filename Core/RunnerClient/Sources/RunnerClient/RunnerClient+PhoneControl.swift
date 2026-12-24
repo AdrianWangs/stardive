@@ -169,6 +169,8 @@ extension RunnerClient: PhoneControl {
             throw RunnerError.notAPhoneAction("note")
         case .needHelp:
             throw RunnerError.notAPhoneAction("need_help")
+        case .runScript:
+            throw RunnerError.notAPhoneAction("script")
         case .confirm:
             throw RunnerError.notAPhoneAction("confirm")
         case .say:

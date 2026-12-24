@@ -49,6 +49,10 @@ public enum ActionLine {
         case "note": return textArgument(argument).flatMap { $0.isEmpty ? nil : .note(text: $0) }
         case "need_help", "need-help", "needhelp":
             return textArgument(argument).flatMap { $0.isEmpty ? nil : .needHelp(reason: $0) }
+        case "run_script", "run-script", "runscript":
+            return quoted(argument).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .runScript($0) }
+        case "script":
+            return inlineScriptBlock(argument).map { .runScript($0) }
         case "confirm": return textArgument(argument).map { .confirm(what: $0) }
         case "say": return textArgument(argument).flatMap { $0.isEmpty ? nil : .say(text: $0) }
         case "done": return textArgument(argument).map { .done(summary: $0) }
@@ -76,6 +80,7 @@ public enum ActionLine {
         case .plan(let steps): "plan \(quote(steps))"
         case .note(let text): "note \(quote(text))"
         case .needHelp(let reason): "need_help \(quote(reason))"
+        case .runScript(let source): "run_script \(quote(source))"
         case .confirm(let what): "confirm \(quote(what))"
         case .say(let text): "say \(quote(text))"
         case .done(let summary): summary.isEmpty ? "done" : "done \(quote(summary))"
@@ -119,6 +124,14 @@ public enum ActionLine {
         guard let match = argument.wholeMatch(of: secondsPattern), isNote(match.2),
               let seconds = Double(match.1) else { return nil }
         return .wait(seconds: seconds)
+    }
+
+    /// Parses a single-line `{ ... }` script block body when braces are balanced.
+    private static func inlineScriptBlock(_ argument: Substring) -> String? {
+        let trimmed = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{", trimmed.last == "}", trimmed.count >= 2 else { return nil }
+        let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        return inner.isEmpty ? nil : inner
     }
 
     /// Quoted text, or the bare argument without trailing punctuation.

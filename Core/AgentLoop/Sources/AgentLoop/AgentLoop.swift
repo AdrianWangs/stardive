@@ -751,6 +751,100 @@ public actor AgentLoop {
                     turn.forceScreenshotNextLook = true
                     turn.unchangedScreenStreak = 0
                     return .lookAgain(afterTouching: false)
+                case .runScript(let source):
+                    if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
+                        throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+                    }
+                    if hasPendingUserMessages(for: turn.assignmentID) {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    let statements: [ScriptEngine.Statement]
+                    do {
+                        statements = try ScriptEngine.parse(source)
+                    } catch {
+                        record(CompletedStep(action: action, outcome: "failed: \(TaskFailure.describe(error))"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "script syntax error: \(TaskFailure.describe(error)); fix syntax or use standard action lines"
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
+                    let beforeScriptObservation = observation
+                    emit(.acting(action, detail: heard(in: turn)))
+                    var scriptLimits = ScriptEngine.Limits()
+                    if config.maxActions > 0 {
+                        let remaining = max(1, config.maxActions - turn.metrics.actions)
+                        scriptLimits.maxTotalSteps = min(scriptLimits.maxTotalSteps, remaining)
+                    }
+                    let resolvedLimits = scriptLimits
+                    let scriptResult = try await onPhone {
+                        try await ScriptEngine.execute(
+                            statements,
+                            phone: self.phone,
+                            clock: self.clock,
+                            initialObservation: beforeScriptObservation,
+                            limits: resolvedLimits
+                        )
+                    }
+                    for note in scriptResult.collectedNotes {
+                        assignment?.appendNote(note)
+                    }
+                    for step in scriptResult.completedSteps {
+                        record(step, for: turn.assignmentID)
+                    }
+                    turn.metrics.actions += scriptResult.stepsExecuted
+                    if scriptResult.stepsExecuted > 0 {
+                        if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
+                        unsettledSince = clock.now()
+                        lastTouchDrewItsScreen = false
+                        touchedPhone = true
+                        turn.lastBatchHadNonKeyMutation = true
+                    }
+                    observation = scriptResult.lastObservation
+                    if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
+                    trust = .unknown
+                    switch scriptResult.outcome {
+                    case .completed:
+                        turn.lastSuccessfulScript = source
+                        if scriptResult.stepsExecuted > 0 {
+                            preMutationObservation = beforeScriptObservation
+                            mutatedScreenSinceLook = true
+                        }
+                        if hasPendingUserMessages(for: turn.assignmentID) {
+                            return .lookAgain(afterTouching: true)
+                        }
+                    case .interruptedByRisk(let risk, let pendingAction, let originalAction, let targetLabel, let riskObs):
+                        if hasPendingUserMessages(for: turn.assignmentID) {
+                            return .lookAgain(afterTouching: touchedPhone)
+                        }
+                        if config.confirmationSeconds > 0 {
+                            try await countDown(to: risk)
+                        }
+                        preMutationObservation = riskObs
+                        emit(.acting(originalAction, detail: heard(in: turn)))
+                        if case .tap = pendingAction {
+                            try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
+                        } else {
+                            try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
+                        }
+                        touchedPhone = true
+                        mutatedScreenSinceLook = true
+                        turn.lastBatchHadNonKeyMutation = true
+                        return .lookAgain(afterTouching: true)
+                    case .abortedStuck(let reason):
+                        record(CompletedStep(action: action, outcome: "aborted: \(reason)"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "script aborted (\(reason)); inspect screenshot for popups, list end, or alternate entry"
+                        return .lookAgain(afterTouching: false)
+                    case .abortedLimit(let reason):
+                        record(CompletedStep(action: action, outcome: "limit: \(reason)"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "script hit safety limit (\(reason)); review scratchpad notes and continue or finish"
+                        return .lookAgain(afterTouching: false)
+                    case .failed(let reason):
+                        record(CompletedStep(action: action, outcome: "failed: \(reason)"), for: turn.assignmentID)
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "script stopped (\(reason)); inspect screenshot and decide next step"
+                        return .lookAgain(afterTouching: false)
+                    }
                 case .confirm(let what):
                     announcedRisk = what
                 case .tapText(let label):
@@ -1078,7 +1172,7 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .plan, .note, .needHelp, .confirm, .type, .clearText, .enter, .openURL:
+        case .done, .say, .plan, .note, .needHelp, .runScript, .confirm, .type, .clearText, .enter, .openURL:
             return true
         case .wait, .swipe, .home:
             return false
@@ -1655,6 +1749,8 @@ private struct Turn: Sendable {
     var lastBatchHadNonKeyMutation = false
     /// One-shot hint passed in `ModelRequest.recoveryHint` when stuck or verification failed.
     var pendingRecoveryHint = ""
+    /// Most recent Mini-DSL script that completed cleanly in this turn (for skill saving).
+    var lastSuccessfulScript: String?
 }
 
 /// A look at the screen taken while the user was still speaking.

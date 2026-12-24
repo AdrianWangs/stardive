@@ -9,6 +9,9 @@ import StardiveProtocol
 /// "tap 37, tap 40". The text of `type`, `say`, `open`, `confirm` and `done` is never split.
 public struct ActionLineParser: Sendable {
     private var pending = ""
+    private var inScriptBlock = false
+    private var scriptBraceDepth = 0
+    private var scriptBuffer: [String] = []
 
     public init() {}
 
@@ -17,7 +20,7 @@ public struct ActionLineParser: Sendable {
         pending += delta
         var actions: [Action] = []
         while let newline = pending.firstIndex(where: \.isNewline) {
-            actions += Self.actions(onLine: pending[..<newline])
+            actions += processLine(pending[..<newline])
             pending.removeSubrange(...newline)
         }
         return actions
@@ -25,14 +28,136 @@ public struct ActionLineParser: Sendable {
 
     /// Parses the final line, which the stream ended without terminating, and clears it.
     public mutating func finish() -> [Action] {
-        defer { pending = "" }
-        return Self.actions(onLine: pending[...])
+        defer {
+            pending = ""
+            inScriptBlock = false
+            scriptBraceDepth = 0
+            scriptBuffer = []
+        }
+        var actions = processLine(pending[...])
+        if inScriptBlock {
+            let body = scriptBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty {
+                actions.append(.runScript(body))
+            }
+        }
+        return actions
+    }
+
+    private mutating func processLine(_ rawLine: Substring) -> [Action] {
+        let line = String(rawLine)
+        if inScriptBlock {
+            return consumeScriptLine(line)
+        }
+        if let start = Self.scriptBlockStart(onLine: rawLine) {
+            if let closed = start.closedInline {
+                return closed.isEmpty ? [] : [.runScript(closed)]
+            }
+            inScriptBlock = true
+            scriptBraceDepth = start.openDepth
+            scriptBuffer = start.initialBody.isEmpty ? [] : [start.initialBody]
+            return []
+        }
+        return Self.actions(onLine: rawLine)
+    }
+
+    private mutating func consumeScriptLine(_ line: String) -> [Action] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("```") {
+            return []
+        }
+        let scan = Self.scanBraces(in: line, initialDepth: scriptBraceDepth)
+        if let closingIndex = scan.closedAt {
+            let beforeClose = String(line[..<closingIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !beforeClose.isEmpty {
+                scriptBuffer.append(beforeClose)
+            }
+            let body = scriptBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            inScriptBlock = false
+            scriptBraceDepth = 0
+            scriptBuffer = []
+            var emitted: [Action] = body.isEmpty ? [] : [.runScript(body)]
+            let trailing = line[line.index(after: closingIndex)...]
+            if !trailing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                emitted += Self.actions(onLine: trailing)
+            }
+            return emitted
+        }
+        scriptBraceDepth = scan.depth
+        scriptBuffer.append(line)
+        return []
+    }
+
+    private struct ScriptStart {
+        let openDepth: Int
+        let initialBody: String
+        let closedInline: String?
+    }
+
+    private static func scriptBlockStart(onLine rawLine: Substring) -> ScriptStart? {
+        var text = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+        // Strip leading list bullets/numbering and markdown backticks/asterisks before checking `script {`.
+        while let first = text.first, "-*•‣◦·–—>` ".contains(first) {
+            text = text.dropFirst()
+        }
+        if let digits = text.prefixMatch(of: #/^\d{1,3}[.):]\s*/#) {
+            text = text[digits.range.upperBound...]
+        }
+        let keyword = text.prefix { $0.isASCII && ($0.isLetter || $0 == "_" || $0 == "-") }
+        guard keyword.lowercased() == "script" else { return nil }
+        var rest = text.dropFirst(keyword.count).drop { $0.isWhitespace }
+        if rest.first == ":" { rest = rest.dropFirst().drop { $0.isWhitespace } }
+        guard rest.first == "{" else { return nil }
+        let afterBrace = String(rest.dropFirst())
+        let scan = scanBraces(in: afterBrace, initialDepth: 1)
+        if let closingIndex = scan.closedAt {
+            let inline = String(afterBrace[..<closingIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ScriptStart(openDepth: 0, initialBody: "", closedInline: inline)
+        }
+        return ScriptStart(
+            openDepth: scan.depth,
+            initialBody: afterBrace.trimmingCharacters(in: .whitespacesAndNewlines),
+            closedInline: nil
+        )
+    }
+
+    private static func scanBraces(in line: String, initialDepth: Int) -> (depth: Int, closedAt: String.Index?) {
+        var depth = initialDepth
+        var inQuote: Character?
+        var escaped = false
+        for index in line.indices {
+            let ch = line[index]
+            if let q = inQuote {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == q || (q == "\u{201C}" && ch == "\u{201D}") || (q == "\u{2018}" && ch == "\u{2019}") {
+                    inQuote = nil
+                }
+                continue
+            }
+            if ch == "\"" || ch == "'" || ch == "\u{201C}" || ch == "\u{2018}" {
+                inQuote = ch
+                continue
+            }
+            if ch == "#" { break }
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth <= 0 {
+                    return (0, index)
+                }
+            }
+        }
+        return (depth, nil)
     }
 
     private static let keywords: Set<String> = [
         "tap", "tap_xy", "tap_text", "scroll_to_text", "double_tap", "long_press",
         "clear_text", "type", "enter", "swipe", "home", "open", "open_url", "wait",
-        "plan", "note", "need_help", "confirm", "say", "done",
+        "plan", "note", "need_help", "run_script", "script", "confirm", "say", "done",
     ]
 
     /// The actions on `line`: the pieces of a split line when there are two or more and every
@@ -77,7 +202,7 @@ public struct ActionLineParser: Sendable {
 
     private static func carriesText(_ action: Action) -> Bool {
         switch action {
-        case .type, .say, .open, .openURL, .tapText, .scrollToText, .plan, .note, .needHelp, .confirm, .done: true
+        case .type, .say, .open, .openURL, .tapText, .scrollToText, .plan, .note, .needHelp, .runScript, .confirm, .done: true
         default: false
         }
     }

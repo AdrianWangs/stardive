@@ -221,4 +221,38 @@ final class ActionPromptTests: XCTestCase {
         XCTAssertTrue(rendered.contains("Scratchpad notes:\n- A店 ¥28\n- B店 ¥24\n"))
         XCTAssertTrue(rendered.contains("Notice: last 2 actions did not change the screen\n"))
     }
+
+    func testMultiLineScriptBlockParsingAndRoundTrip() {
+        let block = """
+        plan "1.去弹窗 | 2.采集三页"
+        script {
+          if_exists "跳过" {
+            tap_text "跳过"
+          }
+          repeat 3 {
+            collect "shop"
+            swipe up
+          }
+        }
+        done "采集完毕"
+        """
+        var parser = ActionLineParser()
+        var parsed: [Action] = []
+        for ch in block {
+            parsed += parser.feed(String(ch))
+        }
+        parsed += parser.finish()
+        XCTAssertEqual(parsed.count, 3)
+        XCTAssertEqual(parsed[0], .plan(steps: "1.去弹窗 | 2.采集三页"))
+        if case .runScript(let body) = parsed[1] {
+            XCTAssertTrue(body.contains("if_exists \"跳过\""))
+            XCTAssertTrue(body.contains("repeat 3"))
+            XCTAssertTrue(body.contains("collect \"shop\""))
+            let formatted = ActionLine.format(.runScript(body))
+            XCTAssertEqual(ActionLine.parse(formatted), .runScript(body))
+        } else {
+            XCTFail("expected .runScript, got \(parsed[1])")
+        }
+        XCTAssertEqual(parsed[2], .done(summary: "采集完毕"))
+    }
 }
