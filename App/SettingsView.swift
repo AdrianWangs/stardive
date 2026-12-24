@@ -24,10 +24,18 @@ struct SettingsView: View {
                     Label("登录令牌与 API 密钥均安全保存在本机钥匙串中。", systemImage: "lock.fill")
                 }
 
-                Section("模型配置") {
+                Section {
+                    Toggle("启用双模型分工（大脑规划 + 小脑执行）", isOn: $session.dualModelEnabled)
+                        .accessibilityIdentifier("dual-model-enabled")
                     ModelPickers()
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
+                } header: {
+                    Text("模型配置")
+                } footer: {
+                    Text(session.dualModelEnabled
+                         ? "已开启双模型分工：复杂多步首轮规划、卡死救场、脚本异常接管与跨页汇总自动走「规划大脑（Planner）」，常规点击/翻页/打字由「日常执行（Fast Actor）」极速接力；两者拥有独立的模型与推理深度配置。"
+                         : "默认使用单一操作模型；开启上方开关后可分别指定强推理规划模型与极速执行模型。")
                 }
 
                 Section {

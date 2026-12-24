@@ -43,6 +43,8 @@ final class SessionController: ObservableObject {
         static let visionPolicy = "visionPolicy"
         static let autoMuteWhileActing = "autoMuteWhileActing"
         static let riskConfirmationMode = "riskConfirmationMode"
+        static let dualModelEnabled = "dualModelEnabled"
+        static let plannerActionModel = "plannerActionModel"
     }
 
     enum RiskConfirmationPreference: String, CaseIterable, Identifiable, Sendable {
@@ -497,6 +499,12 @@ final class SessionController: ObservableObject {
     @Published var actionChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: "actionModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(actionChoice.rawValue, forKey: "actionModel") }
     }
+    @Published var dualModelEnabled = UserDefaults.standard.bool(forKey: PreferenceKey.dualModelEnabled) {
+        didSet { UserDefaults.standard.set(dualModelEnabled, forKey: PreferenceKey.dualModelEnabled) }
+    }
+    @Published var plannerChoice = ActionChoice(rawValue: UserDefaults.standard.string(forKey: PreferenceKey.plannerActionModel) ?? "") ?? .automatic {
+        didSet { UserDefaults.standard.set(plannerChoice.rawValue, forKey: PreferenceKey.plannerActionModel) }
+    }
     @Published var voiceChoice = VoiceChoice(rawValue: UserDefaults.standard.string(forKey: "voiceModel") ?? "") ?? .automatic {
         didSet { UserDefaults.standard.set(voiceChoice.rawValue, forKey: "voiceModel") }
     }
@@ -588,6 +596,7 @@ final class SessionController: ObservableObject {
     private var startup: Task<Void, Error>?
     private var startedAt: Date?
     private var modelName = ""
+    private var plannerModelName = ""
     private var lastTask: TaskMetrics?
     private var log = SessionLog()
     private var isManuallyMuted = false
@@ -663,6 +672,9 @@ final class SessionController: ObservableObject {
         island.alertsOnReply = replyAlertMode.alertsDynamicIsland
         let startup = Task {
             let model = try makeModel()
+            let plannerModel: (any ActionModel)? = dualModelEnabled
+                ? try makeModel(for: plannerChoice, namespace: "planner")
+                : nil
             if listening { try prepareSpeech() }
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
@@ -675,7 +687,7 @@ final class SessionController: ObservableObject {
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
-            let config = Self.makeLoopConfig(
+            var config = Self.makeLoopConfig(
                 parallelListening: parallelListening,
                 earlyStartWhileSpeaking: earlyStartWhileSpeaking,
                 skipActionCountdowns: skipActionCountdowns,
@@ -685,9 +697,11 @@ final class SessionController: ObservableObject {
                 visionPolicy: visionPolicy,
                 riskConfirmationMode: riskConfirmationPreference.loopMode
             )
-            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
+            config.plannerModel = plannerModel
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, plannerModel: plannerModel, config: config)
             self.loop = loop
             modelName = model.name
+            plannerModelName = plannerModel?.name ?? ""
             if listening {
                 try await startListening(loop: loop)
             } else {
@@ -912,6 +926,10 @@ final class SessionController: ObservableObject {
 
     /// Only Automatic may send a request to a different model after a failure.
     private func makeModel() throws -> any ActionModel {
+        try makeModel(for: actionChoice, namespace: "")
+    }
+
+    private func makeModel(for choice: ActionChoice, namespace: String = "") throws -> any ActionModel {
         let log = log
         func loggedChat(_ model: ChatCompletionsActionModel) -> LoggedActionModel {
             Task.detached(priority: .utility) { await model.warmUp() }
@@ -922,15 +940,15 @@ final class SessionController: ObservableObject {
             return LoggedActionModel(model: model, log: log)
         }
 
-        switch actionChoice {
+        switch choice {
         case .chatGPT(let modelID):
             guard ChatGPTAuth.isSignedIn else { throw Failure.chatGPTNotSignedIn }
             actionCatalog.reloadChatGPTModels()
-            let profile = actionCatalog.reasoningProfile(for: actionChoice)
+            let profile = actionCatalog.reasoningProfile(for: choice)
             let config = OpenAIResponsesActionModel.Configuration(
                 model: modelID,
                 name: "chatgpt/\(modelID)",
-                reasoningEffort: actionCatalog.resolvedEffort(for: actionChoice),
+                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
                 reasoningProfile: profile
             )
             let direct = OpenAIResponsesActionModel(config) { try await ChatGPTAuth.shared.validAccessToken() }
@@ -943,8 +961,8 @@ final class SessionController: ObservableObject {
                 apiKey: key,
                 model: modelID,
                 name: "openai/\(modelID)",
-                reasoningEffort: actionCatalog.resolvedEffort(for: actionChoice),
-                reasoningProfile: actionCatalog.reasoningProfile(for: actionChoice)
+                reasoningEffort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
             )
             return RetryingActionModel(loggedResponses(direct))
 
@@ -953,19 +971,19 @@ final class SessionController: ObservableObject {
             let direct = ChatCompletionsActionModel.geminiModel(
                 id: modelID,
                 apiKey: key,
-                effort: actionCatalog.resolvedEffort(for: actionChoice),
-                reasoningProfile: actionCatalog.reasoningProfile(for: actionChoice)
+                effort: actionCatalog.resolvedEffort(for: choice, namespace: namespace),
+                reasoningProfile: actionCatalog.reasoningProfile(for: choice)
             )
             return RetryingActionModel(loggedChat(direct))
 
         case .model:
             guard let openRouter = SecretStore.get(.openrouter) else { throw Failure.missingKey("OpenRouter") }
-            let models = actionCatalog.actionModels(for: actionChoice, apiKey: openRouter)
+            let models = actionCatalog.actionModels(for: choice, apiKey: openRouter, namespace: namespace)
             return RetryingActionModel(loggedChat(models.primary))
 
         case .automatic:
             if let openRouter = SecretStore.get(.openrouter) {
-                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter)
+                let models = actionCatalog.actionModels(for: .automatic, apiKey: openRouter, namespace: namespace)
                 let primary = RetryingActionModel(loggedChat(models.primary))
                 if let fallback = models.fallback {
                     return FallbackActionModel(primary: primary, secondary: loggedChat(fallback))
@@ -1497,6 +1515,8 @@ final class SessionController: ObservableObject {
             "audio_buffers": audio.buffers,
             "audio_level": audio.level,
             "model": modelName,
+            "planner_model": plannerModelName,
+            "dual_model_enabled": dualModelEnabled,
             "speech": speechName,
             "speech_during_task_mode": speechDuringTaskMode.rawValue,
             "step_limit": stepLimit.rawValue,

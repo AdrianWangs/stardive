@@ -202,6 +202,8 @@ struct ContentView: View {
             if !idle { showingSettings = false }
         }
         .onChange(of: session.actionChoice) { session.settingsDidChange() }
+        .onChange(of: session.plannerChoice) { session.settingsDidChange() }
+        .onChange(of: session.dualModelEnabled) { session.settingsDidChange() }
         .onChange(of: session.voiceChoice) { session.settingsDidChange() }
     }
 
@@ -215,9 +217,10 @@ struct ContentView: View {
 struct ModelPickers: View {
     @EnvironmentObject private var session: SessionController
     @State private var showingActions = false
+    @State private var showingPlanner = false
 
-    private var actionTitle: String {
-        switch session.actionChoice {
+    private func choiceTitle(_ choice: ActionChoice) -> String {
+        switch choice {
         case .automatic: "自动"
         case .model(let id): session.actionCatalog.model(id).name
         case .openAI(let id): "OpenAI · \(OpenAIActionPreset(rawValue: id)?.title ?? id)"
@@ -227,19 +230,71 @@ struct ModelPickers: View {
         }
     }
 
+    private var actionTitle: String { choiceTitle(session.actionChoice) }
+    private var plannerTitle: String { choiceTitle(session.plannerChoice) }
+
     private var actionEffortCaption: String? {
         session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary
+    }
+
+    private var plannerEffortCaption: String? {
+        session.actionCatalog.effortPickerState(for: session.plannerChoice, namespace: "planner").compactSummary
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(spacing: 0) {
+                if session.dualModelEnabled {
+                    Button {
+                        showingPlanner = true
+                    } label: {
+                        HStack {
+                            Label("规划大脑（Planner）", systemImage: "brain")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(plannerTitle)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
+                                    .foregroundStyle(.tint)
+                                if let effortCaption = plannerEffortCaption {
+                                    Text(effortCaption)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.trailing, 8)
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("planner-model")
+                    .sheet(isPresented: $showingPlanner) {
+                        ActionModelPicker(
+                            catalog: session.actionCatalog,
+                            selection: $session.plannerChoice,
+                            title: "规划大脑（Planner）",
+                            namespace: "planner"
+                        )
+                    }
+                    .onChange(of: session.canConfigure) { _, idle in
+                        if !idle { showingPlanner = false }
+                    }
+                    Divider()
+                }
                 Button {
                     showingActions = true
                 } label: {
                     HStack {
-                        Label("操作模型", systemImage: "hand.tap")
-                            .foregroundStyle(.primary)
+                        Label(
+                            session.dualModelEnabled ? "日常执行（Fast Actor）" : "操作模型",
+                            systemImage: session.dualModelEnabled ? "bolt.fill" : "hand.tap"
+                        )
+                        .foregroundStyle(.primary)
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(actionTitle)
@@ -263,7 +318,12 @@ struct ModelPickers: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("action-model")
                 .sheet(isPresented: $showingActions) {
-                    ActionModelPicker(catalog: session.actionCatalog)
+                    ActionModelPicker(
+                        catalog: session.actionCatalog,
+                        selection: $session.actionChoice,
+                        title: session.dualModelEnabled ? "日常执行（Fast Actor）" : "操作模型",
+                        namespace: ""
+                    )
                 }
                 .onChange(of: session.canConfigure) { _, idle in
                     if !idle { showingActions = false }

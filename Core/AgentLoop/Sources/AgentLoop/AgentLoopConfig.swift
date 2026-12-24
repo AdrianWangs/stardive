@@ -1,4 +1,5 @@
 import Foundation
+import StardiveProtocol
 
 /// Controls when screenshots are attached to cloud model requests alongside the element tree.
 public enum VisionPolicy: String, CaseIterable, Sendable, Equatable, Codable {
@@ -133,6 +134,9 @@ public struct AgentLoopConfig: Sendable {
     /// Consecutive batches whose actions leave the screen controls unchanged before forcing a
     /// screenshot and attaching a short stuck-recovery notice. `<= 0` disables stuck detection.
     public var stuckDetectionThreshold: Int
+    /// Optional stronger Planner model for complex initial planning, stuck recovery, script abort
+    /// takeover, and cross-page synthesis. When `nil` (default), single-model execution is unchanged.
+    public var plannerModel: (any ActionModel)?
 
     public init(
         maxActions: Int = 25,
@@ -157,7 +161,8 @@ public struct AgentLoopConfig: Sendable {
         visionPolicy: VisionPolicy = .always,
         tapFreshness: TimeInterval = 2,
         verifiesBeforeDone: Bool = false,
-        stuckDetectionThreshold: Int = 2
+        stuckDetectionThreshold: Int = 2,
+        plannerModel: (any ActionModel)? = nil
     ) {
         self.maxActions = maxActions
         self.maxModelCalls = maxModelCalls
@@ -182,5 +187,6 @@ public struct AgentLoopConfig: Sendable {
         self.tapFreshness = tapFreshness
         self.verifiesBeforeDone = verifiesBeforeDone
         self.stuckDetectionThreshold = stuckDetectionThreshold
+        self.plannerModel = plannerModel
     }
 }

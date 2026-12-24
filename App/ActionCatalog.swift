@@ -320,10 +320,14 @@ final class ActionCatalog {
         recommendedFastEffort(for: choice) != nil
     }
 
+    private func storageKey(for choice: ActionChoice, namespace: String) -> String {
+        namespace.isEmpty ? choice.rawValue : "\(namespace)::\(choice.rawValue)"
+    }
+
     /// The user's explicit reasoning preference (`nil` = Stardive smart default, `"auto"` = model native default).
     /// Unsupported stored values return `nil` so callers and SwiftUI Pickers never observe invalid tags.
-    func effort(for choice: ActionChoice) -> String? {
-        guard let raw = efforts[choice.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
+    func effort(for choice: ActionChoice, namespace: String = "") -> String? {
+        guard let raw = efforts[storageKey(for: choice, namespace: namespace)]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return nil }
         let profile = reasoningProfile(for: choice)
         guard profile.supportsReasoning else { return nil }
@@ -344,8 +348,8 @@ final class ActionCatalog {
     }
 
     /// The effective reasoning effort to send to the API (`nil` omits the override for native default).
-    func resolvedEffort(for choice: ActionChoice) -> String? {
-        effectiveReasoningEffort(for: choice, requested: effort(for: choice))
+    func resolvedEffort(for choice: ActionChoice, namespace: String = "") -> String? {
+        effectiveReasoningEffort(for: choice, requested: effort(for: choice, namespace: namespace))
     }
 
     /// Default fast reasoning effort for a direct provider model when no per-model override applies.
@@ -364,7 +368,7 @@ final class ActionCatalog {
 
     /// Builds the Simplified Chinese reasoning depth picker options, guaranteed-valid selection tag,
     /// and summary copy for `choice`.
-    func effortPickerState(for choice: ActionChoice) -> ReasoningEffortPickerState {
+    func effortPickerState(for choice: ActionChoice, namespace: String = "") -> ReasoningEffortPickerState {
         let resolved = resolvedEffortProfile(for: choice)
         let profile = resolved.profile
         guard profile.supportsReasoning else {
@@ -425,9 +429,9 @@ final class ActionCatalog {
         }
 
         let allTags = Set((presetOptions + levelOptions).map(\.tag))
-        let storedValid = effort(for: choice)
+        let storedValid = effort(for: choice, namespace: namespace)
         let selectedTag: String? = allTags.contains(storedValid) ? storedValid : nil
-        let effective = resolvedEffort(for: choice)
+        let effective = resolvedEffort(for: choice, namespace: namespace)
 
         let activeLine: String
         let compactSummary: String
@@ -469,26 +473,27 @@ final class ActionCatalog {
         )
     }
 
-    func setEffort(_ value: String?, for choice: ActionChoice) {
-        efforts[choice.rawValue] = value
+    func setEffort(_ value: String?, for choice: ActionChoice, namespace: String = "") {
+        efforts[storageKey(for: choice, namespace: namespace)] = value
         defaults.set(efforts, forKey: "actionEfforts")
     }
 
-    func provider(for choice: ActionChoice) -> String? {
-        providers[choice.rawValue]
+    func provider(for choice: ActionChoice, namespace: String = "") -> String? {
+        providers[storageKey(for: choice, namespace: namespace)]
     }
 
-    func setProvider(_ tag: String?, for choice: ActionChoice) {
-        providers[choice.rawValue] = tag
+    func setProvider(_ tag: String?, for choice: ActionChoice, namespace: String = "") {
+        providers[storageKey(for: choice, namespace: namespace)] = tag
         defaults.set(providers, forKey: "actionProviders")
     }
 
-    func actionModels(for choice: ActionChoice, apiKey: String)
+    func actionModels(for choice: ActionChoice, apiKey: String, namespace: String = "")
         -> (primary: ChatCompletionsActionModel, fallback: ChatCompletionsActionModel?) {
         let profile = reasoningProfile(for: choice)
         let primary = ChatCompletionsActionModel.openRouterModel(
             id: choice.primaryID, apiKey: apiKey, routing: routing,
-            effort: resolvedEffort(for: choice), providerTag: provider(for: choice),
+            effort: resolvedEffort(for: choice, namespace: namespace),
+            providerTag: provider(for: choice, namespace: namespace),
             reasoningProfile: profile)
         // A DeepSeek endpoint or reasoning level is not a valid override for Terra.
         guard choice == .automatic else { return (primary, nil) }

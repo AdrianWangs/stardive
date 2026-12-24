@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ActionModelPicker: View {
     let catalog: ActionCatalog
+    var selection: Binding<ActionChoice>? = nil
+    var title: String = "操作模型"
+    var namespace: String = ""
     @EnvironmentObject private var session: SessionController
     @Environment(\.dismiss) private var dismiss
     private enum CustomChannel { case chatGPT, openAI, gemini }
@@ -11,6 +14,10 @@ struct ActionModelPicker: View {
     @State private var customChannel: CustomChannel = .openAI
     @State private var showingCustomInput = false
     @State private var loadingChatGPTModels = false
+
+    private var selectedChoice: ActionChoice {
+        selection?.wrappedValue ?? session.actionChoice
+    }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -31,7 +38,7 @@ struct ActionModelPicker: View {
                 }
                 modelSections
             }
-            .navigationTitle("操作模型")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "搜索模型或服务商")
@@ -81,7 +88,7 @@ struct ActionModelPicker: View {
 
     @ViewBuilder private var preferences: some View {
         @Bindable var catalog = catalog
-        let choice = session.actionChoice
+        let choice = selectedChoice
         if choice.isDirectProvider {
             directPreferences(for: choice)
         } else {
@@ -98,7 +105,7 @@ struct ActionModelPicker: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if session.actionChoice == .automatic { checkmark }
+                    if selectedChoice == .automatic { checkmark }
                 }
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
@@ -134,8 +141,8 @@ struct ActionModelPicker: View {
     @ViewBuilder private func reasoningEffortRow(for choice: ActionChoice, state: ReasoningEffortPickerState) -> some View {
         if state.isSupported {
             let effort = Binding<String?>(
-                get: { catalog.effortPickerState(for: choice).selectedTag },
-                set: { catalog.setEffort($0, for: choice) }
+                get: { catalog.effortPickerState(for: choice, namespace: namespace).selectedTag },
+                set: { catalog.setEffort($0, for: choice, namespace: namespace) }
             )
             Picker(selection: effort) {
                 ForEach(state.presetOptions) { option in
@@ -149,7 +156,7 @@ struct ActionModelPicker: View {
                 Label("推理深度", systemImage: "brain")
             }
             .pickerStyle(.menu)
-            .id("\(choice.rawValue)|\(state.allOptions.map(\.id).joined(separator: ","))")
+            .id("\(namespace)|\(choice.rawValue)|\(state.allOptions.map(\.id).joined(separator: ","))")
             .accessibilityIdentifier("action-effort")
         } else {
             LabeledContent {
@@ -164,7 +171,7 @@ struct ActionModelPicker: View {
     }
 
     @ViewBuilder private func directPreferences(for choice: ActionChoice) -> some View {
-        let effortState = catalog.effortPickerState(for: choice)
+        let effortState = catalog.effortPickerState(for: choice, namespace: namespace)
         let meta = directMeta(for: choice, effortFooter: effortState.footerText)
 
         Section {
@@ -179,8 +186,8 @@ struct ActionModelPicker: View {
     @ViewBuilder private func openRouterPreferences(for choice: ActionChoice, catalog: ActionCatalog) -> some View {
         @Bindable var catalog = catalog
         let model = catalog.model(choice.primaryID)
-        let provider = catalog.provider(for: choice)
-        let effortState = catalog.effortPickerState(for: choice)
+        let provider = catalog.provider(for: choice, namespace: namespace)
+        let effortState = catalog.effortPickerState(for: choice, namespace: namespace)
         Section {
             if provider == nil {
                 Picker(selection: $catalog.routing) {
@@ -194,7 +201,7 @@ struct ActionModelPicker: View {
                 .accessibilityIdentifier("action-routing")
             }
             NavigationLink {
-                ProviderPicker(catalog: catalog, choice: choice)
+                ProviderPicker(catalog: catalog, choice: choice, namespace: namespace)
             } label: {
                 LabeledContent {
                     Text(provider ?? "自动").lineLimit(1)
@@ -283,7 +290,7 @@ struct ActionModelPicker: View {
             if !liveModels.isEmpty {
                 ForEach(liveModels) { item in
                     let choice = ActionChoice.chatGPT(item.id)
-                    let selected = session.actionChoice == choice
+                    let selected = selectedChoice == choice
                     Button { choose(choice) } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -303,7 +310,7 @@ struct ActionModelPicker: View {
             } else {
                 ForEach(fallbackPresets, id: \.self) { preset in
                     let choice = ActionChoice.chatGPT(preset.rawValue)
-                    let selected = session.actionChoice == choice
+                    let selected = selectedChoice == choice
                     Button { choose(choice) } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -357,7 +364,7 @@ struct ActionModelPicker: View {
         Section {
             ForEach(presets, id: \.self) { preset in
                 let choice = ActionChoice.gemini(preset.rawValue)
-                let selected = session.actionChoice == choice
+                let selected = selectedChoice == choice
                 Button { choose(choice) } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -395,7 +402,7 @@ struct ActionModelPicker: View {
         Section {
             ForEach(presets, id: \.self) { preset in
                 let choice: ActionChoice = isChatGPT ? .chatGPT(preset.rawValue) : .openAI(preset.rawValue)
-                let selected = session.actionChoice == choice
+                let selected = selectedChoice == choice
                 Button { choose(choice) } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -449,7 +456,7 @@ struct ActionModelPicker: View {
 
     private func row(_ model: CatalogModel) -> some View {
         let pinned = catalog.favorites.contains(model.id)
-        let selected = session.actionChoice == .model(model.id)
+        let selected = selectedChoice == .model(model.id)
         return HStack(spacing: 0) {
             Button { choose(.model(model.id)) } label: {
                 HStack {
@@ -487,7 +494,11 @@ struct ActionModelPicker: View {
 
     private func choose(_ choice: ActionChoice) {
         guard session.canConfigure else { return }
-        session.actionChoice = choice
+        if let selection {
+            selection.wrappedValue = choice
+        } else {
+            session.actionChoice = choice
+        }
         dismiss()
     }
 }

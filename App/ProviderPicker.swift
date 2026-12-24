@@ -44,6 +44,7 @@ struct ProviderEndpoint: Identifiable {
 struct ProviderPicker: View {
     let catalog: ActionCatalog
     let choice: ActionChoice
+    var namespace: String = ""
     @Environment(\.dismiss) private var dismiss
     @State private var endpoints: [ProviderEndpoint] = []
     @State private var loading = true
@@ -81,7 +82,7 @@ struct ProviderPicker: View {
 
     private func option(_ tag: String?, title: String, detail: String, tier: String = "default") -> some View {
         Button {
-            catalog.setProvider(tag, for: choice)
+            catalog.setProvider(tag, for: choice, namespace: namespace)
             dismiss()
         } label: {
             HStack {
@@ -95,7 +96,7 @@ struct ProviderPicker: View {
                     Text(detail).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
-                if tag == catalog.provider(for: choice) {
+                if tag == catalog.provider(for: choice, namespace: namespace) {
                     Image(systemName: "checkmark").foregroundStyle(.tint)
                 }
             }

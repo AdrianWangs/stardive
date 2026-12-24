@@ -72,6 +72,7 @@ public actor AgentLoop {
 
     private let phone: any PhoneControl
     private let model: any ActionModel
+    private let plannerModel: (any ActionModel)?
     private let config: AgentLoopConfig
     private let clock: any AgentClock
     private let statusOutput: AsyncStream<AgentStatus>.Continuation
@@ -116,11 +117,13 @@ public actor AgentLoop {
     public init(
         phone: any PhoneControl,
         model: any ActionModel,
+        plannerModel: (any ActionModel)? = nil,
         config: AgentLoopConfig = .init(),
         clock: any AgentClock = SystemClock()
     ) {
         self.phone = phone
         self.model = model
+        self.plannerModel = plannerModel ?? config.plannerModel
         self.config = config
         self.clock = clock
         self.sessionMemory = SessionMemory(
@@ -571,6 +574,7 @@ public actor AgentLoop {
         case .abortedStuck(let reason), .abortedLimit(let reason), .failed(let reason):
             record(CompletedStep(action: .runScript(skill.source), outcome: "skill fallback: \(reason)"), for: turn.assignmentID)
             turn.forceScreenshotNextLook = true
+            turn.needsPlannerModel = true
             turn.pendingRecoveryHint = "saved skill '\(skill.name)' stopped (\(reason)); inspect screenshot and complete the user's request from here"
             try await pursue(&turn)
         }
@@ -616,6 +620,7 @@ public actor AgentLoop {
                     turn.unchangedScreenStreak += 1
                     if config.stuckDetectionThreshold > 0, turn.unchangedScreenStreak >= config.stuckDetectionThreshold {
                         turn.forceScreenshotNextLook = true
+                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen; inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
                     }
                 } else if !before.sameControls(as: observation) {
@@ -757,9 +762,18 @@ public actor AgentLoop {
             scratchpad: assignment.scratchpad,
             recoveryHint: recoveryHint
         )
+        let selected = selectModel(
+            for: assignment,
+            turn: turn,
+            early: early,
+            recoveryHint: recoveryHint
+        )
+        turn.needsPlannerModel = false
+        turn.lastBatchCollectedNotes = false
         turn.metrics.modelCalls += 1
+        if selected.isPlanner { turn.metrics.plannerModelCalls += 1 }
         if early { turn.metrics.earlyModelCalls += 1 }
-        let call = ModelCall(model: model, request: request)
+        let call = ModelCall(model: selected.model, request: request)
         // The request stops when the loop stops reading the reply early, and at the moment the
         // turn is interrupted, even if an action is in flight on the phone just then.
         defer { call.cancel() }
@@ -768,6 +782,74 @@ public actor AgentLoop {
         } onCancel: {
             call.cancel()
         }
+    }
+
+    /// Selects between the optional Planner model ("brain") and Fast Actor model ("cerebellum").
+    /// When `plannerModel == nil`, always returns the primary single model unchanged.
+    private func selectModel(
+        for assignment: Assignment,
+        turn: Turn,
+        early: Bool,
+        recoveryHint: String
+    ) -> (model: any ActionModel, isPlanner: Bool) {
+        guard let plannerModel else { return (model, false) }
+        // Never spend slower Planner latency while the user is still speaking an unfinished sentence.
+        if early { return (model, false) }
+
+        // 1) Stuck recovery, verification failure, or script abort/limit takeover -> Planner.
+        if turn.needsPlannerModel
+            || !recoveryHint.isEmpty
+            || (config.stuckDetectionThreshold > 0 && turn.unchangedScreenStreak >= config.stuckDetectionThreshold) {
+            return (plannerModel, true)
+        }
+
+        // 2) Cross-page synthesis/comparison after collecting notes -> Planner.
+        if turn.lastBatchCollectedNotes && assignment.scratchpad.count >= 2 {
+            return (plannerModel, true)
+        }
+        if assignment.scratchpad.count >= 2 && Self.isSynthesisInstruction(assignment.instruction) {
+            return (plannerModel, true)
+        }
+
+        // 3) First non-early round of a complex multi-step instruction -> Planner.
+        let nonEarlyCalls = turn.metrics.modelCalls - turn.metrics.earlyModelCalls
+        if nonEarlyCalls == 0 && Self.isComplexPlanningInstruction(assignment.instruction) {
+            return (plannerModel, true)
+        }
+
+        // 4) Routine page clicks, scrolling, typing, popup dismissal, and simple commands -> Fast Actor.
+        return (model, false)
+    }
+
+    private static func isComplexPlanningInstruction(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        let lower = text.lowercased()
+        let complexKeywords = [
+            "对比", "比较", "最便宜", "最划算", "性价比", "筛选", "总结", "汇总", "整理",
+            "找一家", "挑一家", "选一家", "依次", "分别", "然后", "再帮我", "并且", "同时",
+            "接着", "最后", "点外卖", "点一份", "买一份", "规划", "攻略", "批量", "多页",
+            "compare", "cheapest", "best deal", "summarize", "summary", "collect", "across",
+            " then ", "after that", "and then", "plan ", "multiple", "each ", "all of",
+        ]
+        if complexKeywords.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let hasMultiClauseSeparator = text.contains("，") || text.contains(",") || text.contains("；")
+            || text.contains(";") || text.contains("\n")
+        if hasMultiClauseSeparator && text.count >= 16 {
+            return true
+        }
+        return text.count >= 24
+    }
+
+    private static func isSynthesisInstruction(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let synthesisKeywords = [
+            "对比", "比较", "最便宜", "最划算", "性价比", "总结", "汇总", "整理", "哪家", "哪个最",
+            "推荐", "选最", "挑最", "compare", "cheapest", "best", "summarize", "summary", "which one",
+        ]
+        return synthesisKeywords.contains { lower.contains($0) }
     }
 
     /// Performs a reply's actions in order, each against `observation`, until the reply ends,
@@ -920,6 +1002,9 @@ public actor AgentLoop {
                             limits: resolvedLimits
                         )
                     }
+                    if !scriptResult.collectedNotes.isEmpty {
+                        turn.lastBatchCollectedNotes = true
+                    }
                     for note in scriptResult.collectedNotes {
                         assignment?.appendNote(note)
                     }
@@ -966,16 +1051,19 @@ public actor AgentLoop {
                     case .abortedStuck(let reason):
                         record(CompletedStep(action: action, outcome: "aborted: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
+                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script aborted (\(reason)); inspect screenshot for popups, list end, or alternate entry"
                         return .lookAgain(afterTouching: false)
                     case .abortedLimit(let reason):
                         record(CompletedStep(action: action, outcome: "limit: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
+                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script hit safety limit (\(reason)); review scratchpad notes and continue or finish"
                         return .lookAgain(afterTouching: false)
                     case .failed(let reason):
                         record(CompletedStep(action: action, outcome: "failed: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
+                        turn.needsPlannerModel = true
                         turn.pendingRecoveryHint = "script stopped (\(reason)); inspect screenshot and decide next step"
                         return .lookAgain(afterTouching: false)
                     }
@@ -1938,6 +2026,10 @@ private struct Turn: Sendable {
     var pendingRecoveryHint = ""
     /// Most recent Mini-DSL script that completed cleanly in this turn (for skill saving).
     var lastSuccessfulScript: String?
+    /// When `true`, forces routing the next cloud model call to the optional Planner model.
+    var needsPlannerModel = false
+    /// True right after a script collected visible text notes into the scratchpad for cross-page synthesis.
+    var lastBatchCollectedNotes = false
 }
 
 /// A look at the screen taken while the user was still speaking.
