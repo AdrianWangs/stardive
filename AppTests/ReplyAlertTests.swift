@@ -278,11 +278,36 @@ final class ReplyAlertTests: XCTestCase {
         )
         XCTAssertEqual(secondWait, 0, accuracy: 0.01)
 
-        // Legacy ContentState JSON without isReply/replySequence still decodes cleanly.
+        // Legacy ContentState JSON without isReply/replySequence/isMicMuted still decodes cleanly.
         let legacyJSON = Data(#"{"phase":"listening","label":"聆听中","heard":"你好"}"#.utf8)
         let decoded = try JSONDecoder().decode(StardiveActivityAttributes.ContentState.self, from: legacyJSON)
         XCTAssertEqual(decoded.phase, .listening)
         XCTAssertFalse(decoded.isReply)
         XCTAssertEqual(decoded.replySequence, 0)
+        XCTAssertFalse(decoded.isMicMuted)
+
+        let muted = StardiveActivityAttributes.ContentState(
+            phase: .acting,
+            label: "点击中",
+            heard: "打开美团",
+            isMicMuted: true
+        )
+        let roundTripped = try JSONDecoder().decode(
+            StardiveActivityAttributes.ContentState.self,
+            from: JSONEncoder().encode(muted)
+        )
+        XCTAssertTrue(roundTripped.isMicMuted)
+    }
+
+    func testAutoMuteWhileActingDefaultsOffAndPersists() {
+        let suite = "AutoMuteTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(SessionController.loadAutoMuteWhileActing(from: defaults))
+        SessionController.saveAutoMuteWhileActing(true, to: defaults)
+        XCTAssertTrue(SessionController.loadAutoMuteWhileActing(from: defaults))
+        SessionController.saveAutoMuteWhileActing(false, to: defaults)
+        XCTAssertFalse(SessionController.loadAutoMuteWhileActing(from: defaults))
     }
 }

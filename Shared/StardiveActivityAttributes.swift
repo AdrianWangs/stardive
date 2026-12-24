@@ -30,9 +30,11 @@ struct StardiveActivityAttributes: ActivityAttributes {
         var isReply: Bool = false
         /// Monotonic counter incremented on each new AI `say` reply so every reply triggers an alert.
         var replySequence: Int = 0
+        /// True when microphone/speech recognition is paused ("quiet work mode") while the session stays active.
+        var isMicMuted: Bool = false
 
         enum CodingKeys: String, CodingKey {
-            case phase, label, heard, countdown, isReply, replySequence
+            case phase, label, heard, countdown, isReply, replySequence, isMicMuted
         }
 
         init(
@@ -41,7 +43,8 @@ struct StardiveActivityAttributes: ActivityAttributes {
             heard: String,
             countdown: Int? = nil,
             isReply: Bool = false,
-            replySequence: Int = 0
+            replySequence: Int = 0,
+            isMicMuted: Bool = false
         ) {
             self.phase = phase
             self.label = label
@@ -49,9 +52,10 @@ struct StardiveActivityAttributes: ActivityAttributes {
             self.countdown = countdown
             self.isReply = isReply
             self.replySequence = replySequence
+            self.isMicMuted = isMicMuted
         }
 
-        /// Tolerates legacy cached Live Activity payloads that predate `isReply`/`replySequence`.
+        /// Tolerates legacy cached Live Activity payloads that predate newer fields.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             phase = try container.decode(Phase.self, forKey: .phase)
@@ -60,6 +64,7 @@ struct StardiveActivityAttributes: ActivityAttributes {
             countdown = try container.decodeIfPresent(Int.self, forKey: .countdown)
             isReply = try container.decodeIfPresent(Bool.self, forKey: .isReply) ?? false
             replySequence = try container.decodeIfPresent(Int.self, forKey: .replySequence) ?? 0
+            isMicMuted = try container.decodeIfPresent(Bool.self, forKey: .isMicMuted) ?? false
         }
     }
 

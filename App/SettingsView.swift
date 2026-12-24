@@ -88,10 +88,12 @@ struct SettingsView: View {
                         Text("纯控件树（最省最快）").tag(VisionPolicy.textOnly)
                     }
                     .accessibilityIdentifier("vision-policy")
+                    Toggle("任务执行期间自动静音，完成后恢复收音", isOn: $session.autoMuteWhileActing)
+                        .accessibilityIdentifier("auto-mute-while-acting")
                 } header: {
                     Text("交互与流畅度")
                 } footer: {
-                    Text(session.speechDuringTaskMode.footer + "\n" + visionPolicyFooter + "\n已启用单次扫树加速与跨页批操作（tap_text 本地连跑）；步骤上限默认不限制，超长任务超过 16 步自动压缩摘要。")
+                    Text(session.speechDuringTaskMode.footer + "\n" + visionPolicyFooter + "\n开启执行期自动静音后，AI 执行操作时会自动暂停语音识别流以防环境杂音打断并节省识别计费，完成后自动恢复；执行中也可随时在灵动岛手动切换静音。")
                 }
 
                 Section {

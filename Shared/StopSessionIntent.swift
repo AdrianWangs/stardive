@@ -4,6 +4,7 @@ import Foundation
 extension Notification.Name {
     static let stardiveStopRequested = Notification.Name("stardive.stopRequested")
     static let stardiveCancelRequested = Notification.Name("stardive.cancelRequested")
+    static let stardiveToggleMicMuteRequested = Notification.Name("stardive.toggleMicMuteRequested")
 }
 
 /// The Stop button in the Dynamic Island. A LiveActivityIntent runs in the app's process, so
@@ -25,6 +26,17 @@ struct CancelConfirmationIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         NotificationCenter.default.post(name: .stardiveCancelRequested, object: nil)
+        return .result()
+    }
+}
+
+/// Toggles microphone / speech recognition mute ("quiet work mode") silently without foregrounding the app.
+struct ToggleMicMuteIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "静音或恢复 Siri Auto 麦克风"
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .stardiveToggleMicMuteRequested, object: nil)
         return .result()
     }
 }

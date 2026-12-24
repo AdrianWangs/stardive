@@ -41,6 +41,7 @@ final class SessionController: ObservableObject {
         static let userContext = "userContext"
         static let stepLimit = "stepLimit"
         static let visionPolicy = "visionPolicy"
+        static let autoMuteWhileActing = "autoMuteWhileActing"
     }
 
     enum SpeechDuringTaskMode: String, CaseIterable, Identifiable, Sendable {
@@ -321,6 +322,14 @@ final class SessionController: ObservableObject {
         defaults.set(value, forKey: PreferenceKey.earlyStartWhileSpeaking)
     }
 
+    static func loadAutoMuteWhileActing(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: PreferenceKey.autoMuteWhileActing)
+    }
+
+    static func saveAutoMuteWhileActing(_ value: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: PreferenceKey.autoMuteWhileActing)
+    }
+
     static func makeLoopConfig(
         parallelListening: Bool,
         earlyStartWhileSpeaking: Bool,
@@ -384,6 +393,9 @@ final class SessionController: ObservableObject {
     @Published var visionPolicy = SessionController.loadVisionPolicy() {
         didSet { SessionController.saveVisionPolicy(visionPolicy) }
     }
+    @Published var autoMuteWhileActing = SessionController.loadAutoMuteWhileActing() {
+        didSet { SessionController.saveAutoMuteWhileActing(autoMuteWhileActing) }
+    }
     @Published var earlyStartWhileSpeaking = SessionController.loadEarlyStartWhileSpeaking() {
         didSet { SessionController.saveEarlyStartWhileSpeaking(earlyStartWhileSpeaking) }
     }
@@ -408,6 +420,8 @@ final class SessionController: ObservableObject {
     @Published private(set) var isStarting = false
     @Published private(set) var isStopping = false
     @Published private(set) var isRunning = false
+    @Published private(set) var isMicMuted = false
+    @Published private(set) var sessionUsesSpeech = false
     var canConfigure: Bool { !isRunning && !isStarting && !isStopping }
     @Published private(set) var phase: Phase = .listening
     @Published private(set) var label = "待机"
@@ -437,6 +451,13 @@ final class SessionController: ObservableObject {
     private var modelName = ""
     private var lastTask: TaskMetrics?
     private var log = SessionLog()
+    private var isManuallyMuted = false
+    private var isAutoMuted = false
+    private var isTTSMuted = false
+    private var speechStreamPaused = false
+    private var muteSyncGeneration = 0
+    private var lastCountdown: Int?
+    private var lastIsReply = false
 
     private init() {
         island.alertsOnReply = replyAlertMode.alertsDynamicIsland
@@ -445,6 +466,9 @@ final class SessionController: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: .stardiveCancelRequested, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.loop?.cancelPendingConfirmation() }
+        }
+        NotificationCenter.default.addObserver(forName: .stardiveToggleMicMuteRequested, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.toggleMicMute() }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.updateIdleTimer() }
@@ -478,6 +502,13 @@ final class SessionController: ObservableObject {
         lastReply = ""
         replyState = ReplyPresentationState()
         lastTask = nil
+        isManuallyMuted = false
+        isAutoMuted = false
+        isTTSMuted = false
+        speechStreamPaused = false
+        isMicMuted = false
+        sessionUsesSpeech = listening
+        mic.setGateMuted(false)
         log.add("session started")
         phase = .thinking
         label = "启动中"
@@ -564,6 +595,82 @@ final class SessionController: ObservableObject {
         await island.end()
     }
 
+    /// Toggles "quiet work mode": pauses/resumes the speech recognition stream without cancelling
+    /// any running `AgentLoop` task.
+    func toggleMicMute() async {
+        guard isRunning else { return }
+        if isManuallyMuted || isAutoMuted {
+            isManuallyMuted = false
+            isAutoMuted = false
+        } else {
+            isManuallyMuted = true
+        }
+        await syncSpeechMuteState()
+    }
+
+    /// Sets manual mute explicitly.
+    func setManualMicMute(_ muted: Bool) async {
+        guard isRunning else { return }
+        isManuallyMuted = muted
+        if !muted { isAutoMuted = false }
+        await syncSpeechMuteState()
+    }
+
+    private func setAutoMute(_ muted: Bool) {
+        guard autoMuteWhileActing, sessionUsesSpeech, isRunning else { return }
+        guard isAutoMuted != muted else { return }
+        isAutoMuted = muted
+        Task { @MainActor in
+            await self.syncSpeechMuteState()
+        }
+    }
+
+    /// Synchronizes actual speech stream pause/resume and microphone frame gating against
+    /// manual mute, auto-mute while acting, and TTS anti-echo mute states.
+    private func syncSpeechMuteState() async {
+        let shouldPauseSpeech = isManuallyMuted || isAutoMuted
+        let effectiveMuted = shouldPauseSpeech || isTTSMuted
+        isMicMuted = effectiveMuted
+        mic.setGateMuted(effectiveMuted)
+        if effectiveMuted { level = 0 }
+        refreshIslandForCurrentState()
+
+        guard sessionUsesSpeech, isRunning, inputMonitor?.paused != true else { return }
+
+        if shouldPauseSpeech {
+            guard !speechStreamPaused else { return }
+            speechStreamPaused = true
+            muteSyncGeneration += 1
+            let previous = detachSpeechOnly()
+            await previous?.stop()
+            log.add(isManuallyMuted ? "mic muted (quiet work mode)" : "mic auto-muted while acting")
+        } else {
+            guard speechStreamPaused, let loop else { return }
+            speechStreamPaused = false
+            muteSyncGeneration += 1
+            let expectedGeneration = muteSyncGeneration
+            do {
+                try prepareSpeech()
+                try await startListening(loop: loop)
+                guard expectedGeneration == muteSyncGeneration, isRunning, !isManuallyMuted, !isAutoMuted else {
+                    let stale = detachSpeechOnly()
+                    await stale?.stop()
+                    return
+                }
+                mic.setGateMuted(isTTSMuted)
+                log.add("mic unmuted (speech stream resumed)")
+            } catch {
+                speechStreamPaused = true
+                isManuallyMuted = true
+                isMicMuted = true
+                mic.setGateMuted(true)
+                log.add("failed to resume speech stream: \(error)")
+                problem = describe(error)
+                refreshIslandForCurrentState()
+            }
+        }
+    }
+
     private func teardown() async {
         meter?.invalidate()
         meter = nil
@@ -574,6 +681,14 @@ final class SessionController: ObservableObject {
         replyHoldTimer?.cancel()
         replyHoldTimer = nil
         replyHoldUntil = .distantPast
+        muteSyncGeneration += 1
+        isManuallyMuted = false
+        isAutoMuted = false
+        isTTSMuted = false
+        speechStreamPaused = false
+        isMicMuted = false
+        sessionUsesSpeech = false
+        mic.setGateMuted(false)
         let recognizer = detachInput()
         speechName = "off"
         let previous = loop
@@ -581,6 +696,18 @@ final class SessionController: ObservableObject {
         phone = nil
         await previous?.stop()
         await recognizer?.stop()
+    }
+
+    private func detachSpeechOnly() -> (any SpeechRecognizing)? {
+        speechTask?.cancel()
+        speechTask = nil
+        appleSpeech?.stop()
+        appleSpeech = nil
+        mic.setOutput(.meterOnly)
+        mic.setGateMuted(true)
+        let previous = recognizer
+        recognizer = nil
+        return previous
     }
 
     private func detachInput() -> (any SpeechRecognizing)? {
@@ -608,13 +735,17 @@ final class SessionController: ObservableObject {
             }
         }, resume: { [weak self] in
             guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
-            if listening {
+            if listening, !self.isManuallyMuted, !self.isAutoMuted {
+                self.speechStreamPaused = false
                 try self.prepareSpeech()
                 try await self.startListening(loop: loop)
+                self.mic.setGateMuted(self.isTTSMuted)
             } else {
-                try self.mic.start()
+                self.speechStreamPaused = listening
+                self.mic.setGateMuted(self.isMicMuted)
+                try self.mic.start(.meterOnly)
             }
-            self.show(.listening, "聆听中", heard: "")
+            self.show(.listening, self.isMicMuted ? "已静音" : "聆听中", heard: "")
         }, fail: { [weak self] message in
             guard let self, let loop = self.loop else { return }
             self.problem = message
@@ -848,7 +979,9 @@ final class SessionController: ObservableObject {
                     await self?.receive(.utterance(text), from: loop)
                 }
             }
-            try mic.start(.native(appleSpeech.append))
+            if !mic.setOutput(.native(appleSpeech.append)) {
+                try mic.start(.native(appleSpeech.append))
+            }
             try appleSpeech.start()
             return
         }
@@ -860,7 +993,9 @@ final class SessionController: ObservableObject {
                 await self?.receive(event, from: loop)
             }
         }
-        try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) })
+        if !mic.setOutput(.pcm16 { audio in recognizer.append(pcm16: audio) }) {
+            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) })
+        }
     }
 
     private func follow(_ loop: AgentLoop) {
@@ -973,6 +1108,16 @@ final class SessionController: ObservableObject {
 
     private func apply(_ status: AgentStatus) {
         guard inputMonitor?.paused != true else { return }
+        if autoMuteWhileActing && sessionUsesSpeech {
+            switch status.phase {
+            case .thinking, .acting:
+                setAutoMute(true)
+            case .listening:
+                setAutoMute(false)
+            default:
+                break
+            }
+        }
         let presented = Self.reduceStatus(status, lastUtterance: utterances.last, state: &replyState)
         if let reply = presented.newReplyText {
             lastReply = reply
@@ -1018,6 +1163,26 @@ final class SessionController: ObservableObject {
         )
     }
 
+    private func refreshIslandForCurrentState() {
+        guard isRunning else { return }
+        let displayLabel: String
+        if phase == .listening {
+            displayLabel = isMicMuted ? "已静音" : "聆听中"
+        } else {
+            displayLabel = label
+        }
+        self.label = displayLabel
+        island.set(.init(
+            phase: phase,
+            label: displayLabel,
+            heard: heard,
+            countdown: lastCountdown,
+            isReply: lastIsReply,
+            replySequence: replyState.replySequence,
+            isMicMuted: isMicMuted
+        ))
+    }
+
     private func show(
         _ phase: Phase,
         _ label: String,
@@ -1026,16 +1191,20 @@ final class SessionController: ObservableObject {
         isReply: Bool = false,
         replySequence: Int? = nil
     ) {
+        let resolvedLabel = (phase == .listening && isMicMuted) ? "已静音" : label
         self.phase = phase
-        self.label = label
+        self.label = resolvedLabel
         self.heard = heard
+        self.lastCountdown = countdown
+        self.lastIsReply = isReply
         island.set(.init(
             phase: phase,
-            label: label,
+            label: resolvedLabel,
             heard: heard,
             countdown: countdown,
             isReply: isReply,
-            replySequence: replySequence ?? replyState.replySequence
+            replySequence: replySequence ?? replyState.replySequence,
+            isMicMuted: isMicMuted
         ))
     }
 
@@ -1059,6 +1228,8 @@ final class SessionController: ObservableObject {
             "heard": heard,
             "last_reply": lastReply,
             "reply_alert_mode": replyAlertMode.rawValue,
+            "mic_muted": isMicMuted,
+            "auto_mute_while_acting": autoMuteWhileActing,
             "utterances": utterances,
             "problem": problem,
             "audio_buffers": audio.buffers,

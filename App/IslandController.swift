@@ -113,8 +113,9 @@ final class IslandController {
             || (wanted.isReply && wanted.replySequence > lastAlertedReplySequence)
         let isUrgentCountdown = wanted.countdown != nil
         let isError = wanted.phase == .error
+        let muteChanged = shown != nil && wanted.isMicMuted != shown?.isMicMuted
 
-        if hasNewReply || isUrgentCountdown || isError {
+        if hasNewReply || isUrgentCountdown || isError || muteChanged {
             // Still enforce a tiny 80ms floor so consecutive XPC updates never collide.
             return max(0, 0.08 - now.timeIntervalSince(lastUpdate))
         }
@@ -159,9 +160,10 @@ final class IslandController {
         if isNewReply {
             pendingReply = PendingReply(sequence: state.replySequence, text: state.heard)
         }
+        let muteChanged = state.isMicMuted != wanted?.isMicMuted
         guard state != wanted || pendingReply != nil else { return }
         wanted = state
-        scheduleFlush(preemptIfUrgent: isNewReply || state.countdown != nil || state.phase == .error)
+        scheduleFlush(preemptIfUrgent: isNewReply || state.countdown != nil || state.phase == .error || muteChanged)
     }
 
     func end(showing final: State? = nil) async {
@@ -229,7 +231,8 @@ final class IslandController {
                 heard: pending.text,
                 countdown: nil,
                 isReply: true,
-                replySequence: pending.sequence
+                replySequence: pending.sequence,
+                isMicMuted: target.isMicMuted
             )
         } else {
             stateToSend = target
@@ -261,7 +264,8 @@ final class IslandController {
         // If a newer state arrived while the update was in flight (or we rendered the held reply
         // ahead of a routine follow-up), schedule the follow-up once the hold/rate window clears.
         if self.wanted != shown || pendingReply != nil {
-            scheduleFlush(preemptIfUrgent: pendingReply != nil || self.wanted?.countdown != nil || self.wanted?.phase == .error)
+            let muteChanged = self.wanted?.isMicMuted != shown?.isMicMuted
+            scheduleFlush(preemptIfUrgent: pendingReply != nil || self.wanted?.countdown != nil || self.wanted?.phase == .error || muteChanged)
         }
     }
 }

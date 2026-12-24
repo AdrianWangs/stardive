@@ -72,12 +72,23 @@ struct StardiveLiveActivity: Widget {
     }
 }
 
+private let mutedAmberTint = Color(red: 0.96, green: 0.68, blue: 0.14)
+
 private func isHighlightedReply(_ state: StardiveActivityAttributes.ContentState) -> Bool {
-    state.isReply && state.countdown == nil && state.phase != .listening && state.phase != .error
+    state.isReply && state.countdown == nil && state.phase != .listening && state.phase != .error && state.phase != .confirming
+}
+
+private func isShowingMutedIndicator(_ state: StardiveActivityAttributes.ContentState) -> Bool {
+    state.isMicMuted
+        && state.countdown == nil
+        && state.phase != .confirming
+        && state.phase != .error
+        && !isHighlightedReply(state)
 }
 
 private func stateTint(for state: StardiveActivityAttributes.ContentState) -> Color {
     if isHighlightedReply(state) { return .mint }
+    if isShowingMutedIndicator(state) { return mutedAmberTint }
     switch state.phase {
     case .listening: return .cyan
     case .thinking: return .indigo
@@ -92,7 +103,9 @@ private struct PhaseIcon: View {
     let state: StardiveActivityAttributes.ContentState
 
     private var symbol: String {
-        isHighlightedReply(state) ? "bubble.left.and.text.bubble.right.fill" : state.phase.symbol
+        if isHighlightedReply(state) { return "bubble.left.and.text.bubble.right.fill" }
+        if isShowingMutedIndicator(state) { return "mic.slash.fill" }
+        return state.phase.symbol
     }
 
     var body: some View {
@@ -102,7 +115,7 @@ private struct PhaseIcon: View {
     }
 }
 
-/// Cancel while a risky action counts down; otherwise Stop, which ends the session.
+/// Cancel while a risky action counts down; otherwise Mute/Unmute + Stop side by side.
 private struct SessionButton: View {
     let state: StardiveActivityAttributes.ContentState
 
@@ -114,11 +127,20 @@ private struct SessionButton: View {
             }
             .tint(.orange)
         } else {
-            Button(intent: StopSessionIntent()) {
-                Label("停止", systemImage: "stop.fill")
-                    .font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                Button(intent: ToggleMicMuteIntent()) {
+                    Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityLabel(state.isMicMuted ? "恢复收音" : "静音麦克风")
+                }
+                .tint(state.isMicMuted ? mutedAmberTint : .gray)
+
+                Button(intent: StopSessionIntent()) {
+                    Label("停止", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(.red)
             }
-            .tint(.red)
         }
     }
 }
