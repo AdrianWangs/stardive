@@ -154,4 +154,77 @@ final class ActionLineTests: XCTestCase {
             XCTAssertEqual(ActionLine.parse(ActionLine.format(action)), action, ActionLine.format(action))
         }
     }
+
+    func testCrossModelKwargsAliasesAndJSONActions() {
+        let cases: [(String, Action)] = [
+            ("tap(element=5)", .tap(element: 5)),
+            ("tap(index: 12)", .tap(element: 12)),
+            ("click 5", .tap(element: 5)),
+            ("press(7)", .tap(element: 7)),
+            ("click_xy(120, 340)", .tapPoint(x: 120, y: 340)),
+            (#"tap_text(label="外卖")"#, .tapText(label: "外卖")),
+            (#"click_text "搜索""#, .tapText(label: "搜索")),
+            (#"type(text="麻辣烫")"#, .type(text: "麻辣烫")),
+            (#"input "你好""#, .type(text: "你好")),
+            (#"input_text(value="牛肉面")"#, .type(text: "牛肉面")),
+            (#"open(app="美团")"#, .open(app: "美团")),
+            (#"launch "微信""#, .open(app: "微信")),
+            (#"open_url(url="weixin://")"#, .openURL(url: "weixin://")),
+            ("submit", .enter),
+            ("return", .enter),
+            ("press_enter", .enter),
+            ("go_home", .home),
+            ("swipe(direction=\"up\")", .swipe(.up)),
+            ("scroll down", .swipe(.up)),
+            ("scroll up", .swipe(.down)),
+            ("go_back", .swipe(.right)),
+            ("wait(seconds=2)", .wait(seconds: 2)),
+            (#"say(text="好了")"#, .say(text: "好了")),
+            (#"done(summary="完成")"#, .done(summary: "完成")),
+            (#"{"action":"tap","element":5}"#, .tap(element: 5)),
+            (#"{"action":"tap_xy","x":200,"y":400}"#, .tapPoint(x: 200, y: 400)),
+            (#"{"action":"click","coordinate":[120,340]}"#, .tapPoint(x: 120, y: 340)),
+            (#"{"name":"type","args":{"text":"麻辣烫"}}"#, .type(text: "麻辣烫")),
+            (#"{"action":"scroll","direction":"down"}"#, .swipe(.up)),
+            (#"{"action":"open","app":"设置"}"#, .open(app: "设置")),
+            (#"{"action":"done","summary":"完成"}"#, .done(summary: "完成")),
+        ]
+        for (line, expected) in cases {
+            XCTAssertEqual(ActionLine.parse(line), expected, line)
+        }
+        // Unquoted input prose and scroll prose remain rejected.
+        XCTAssertNil(ActionLine.parse("input hello"))
+        XCTAssertNil(ActionLine.parse("scroll down to see more"))
+        XCTAssertNil(ActionLine.parse("return to the previous page"))
+    }
+
+    func testModelCoordinatesFamiliesAndFractionalRatioConversion() {
+        for id in [
+            "google/gemini-2.5-flash", "gemini-2.5-pro",
+            "qwen/qwen3.6-plus", "qwen/qwen3-235b-a22b", "qwen/qvq-72b-preview", "qwen3.5-plus",
+            "z-ai/glm-5", "glm-4.5v", "glm-5",
+            "bytedance-seed/seed-1.6-vision", "bytedance/seed-2.0", "bytedance/ui-tars-1.5",
+            "opengvlab/internvl3-78b", "moonshotai/kimi-k2.5", "moonshotai/kimi-vl-a3b", "stepfun-ai/step-1v",
+        ] {
+            XCTAssertEqual(ModelCoordinates.preferred(forModelID: id), .normalized1000, id)
+        }
+        for id in ["openai/gpt-5", "gpt-5.4-mini", "anthropic/claude-sonnet-4.6", "deepseek/deepseek-chat-v3"] {
+            XCTAssertEqual(ModelCoordinates.preferred(forModelID: id), .points, id)
+        }
+
+        // Strict fractional 0..1 ratios convert cleanly to screen points in both modes.
+        XCTAssertEqual(
+            ModelCoordinates.points.toScreen(.tapPoint(x: 0.5, y: 0.25), width: 402, height: 874),
+            .tapPoint(x: 201, y: 219)
+        )
+        XCTAssertEqual(
+            ModelCoordinates.normalized1000.toScreen(.tapPoint(x: 0.5, y: 0.25), width: 402, height: 874),
+            .tapPoint(x: 201, y: 219)
+        )
+        // Integer (0, 0) and (1, 1) are NOT misread as ratios.
+        XCTAssertEqual(
+            ModelCoordinates.points.toScreen(.tapPoint(x: 1, y: 1), width: 402, height: 874),
+            .tapPoint(x: 1, y: 1)
+        )
+    }
 }

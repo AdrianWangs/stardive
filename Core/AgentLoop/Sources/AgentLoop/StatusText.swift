@@ -26,6 +26,10 @@ enum TaskFailure: Error, Equatable {
         let text = (error as? LocalizedError)?.errorDescription
             ?? (error as? URLError)?.localizedDescription
             ?? String(describing: error)
+        return describe(text)
+    }
+
+    static func describe(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Unknown error"
         return line.count > 120 ? line.prefix(119) + "\u{2026}" : line
     }

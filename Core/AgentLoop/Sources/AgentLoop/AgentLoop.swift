@@ -568,13 +568,16 @@ public actor AgentLoop {
         case .interruptedByRisk(let risk, let pendingAction, let originalAction, let targetLabel, let riskObs):
             try await confirmRisk(risk)
             emit(.acting(originalAction, detail: "技能：\(skill.name)"))
+            let performed: Bool
             if case .tap = pendingAction {
-                try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
+                performed = try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
             } else {
-                try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
+                performed = try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
             }
             turn.forceScreenshotNextLook = true
-            turn.pendingRecoveryHint = "saved skill '\(skill.name)' paused for risk confirmation on '\(targetLabel)', which was confirmed and executed; inspect the screen to verify completion or finish remaining steps"
+            if performed {
+                turn.pendingRecoveryHint = "saved skill '\(skill.name)' paused for risk confirmation on '\(targetLabel)', which was confirmed and executed; inspect the screen to verify completion or finish remaining steps"
+            }
             try await pursue(&turn)
 
         case .abortedStuck(let reason), .abortedLimit(let reason), .failed(let reason):
@@ -988,15 +991,18 @@ public actor AgentLoop {
                         try await confirmRisk(risk)
                         preMutationObservation = riskObs
                         emit(.acting(originalAction, detail: heard(in: turn)))
+                        let performed: Bool
                         if case .tap = pendingAction {
-                            try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
+                            performed = try await performTapText(pendingAction, originalAction: originalAction, originalLabel: targetLabel, decidedFrom: riskObs, turn: &turn)
                         } else {
-                            try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
+                            performed = try await perform([pendingAction], decidedFrom: riskObs, turn: &turn)
                         }
-                        touchedPhone = true
-                        mutatedScreenSinceLook = true
-                        turn.lastBatchHadNonKeyMutation = true
-                        return .lookAgain(afterTouching: true)
+                        if performed {
+                            touchedPhone = true
+                            mutatedScreenSinceLook = true
+                            turn.lastBatchHadNonKeyMutation = true
+                        }
+                        return .lookAgain(afterTouching: touchedPhone)
                     case .abortedStuck(let reason):
                         record(CompletedStep(action: action, outcome: "aborted: \(reason)"), for: turn.assignmentID)
                         turn.forceScreenshotNextLook = true
@@ -1071,7 +1077,9 @@ public actor AgentLoop {
                     announcedRisk = nil
                     preMutationObservation = observation
                     emit(.acting(action, detail: heard(in: turn)))
-                    try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
+                    guard try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn) else {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
                     expectsEditor = resolved.element.editorKind != nil
                     touchedPhone = true
                     mutatedScreenSinceLook = true
@@ -1123,7 +1131,9 @@ public actor AgentLoop {
                     }
                     announcedRisk = nil
                     preMutationObservation = observation
-                    try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn)
+                    guard try await performTapText(resolvedTap, originalAction: action, originalLabel: trimmedLabel, decidedFrom: observation, turn: &turn) else {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
                     expectsEditor = resolved.element.editorKind != nil
                     touchedPhone = true
                     mutatedScreenSinceLook = true
@@ -1174,7 +1184,20 @@ public actor AgentLoop {
                         throw TaskFailure.phone("The editor didn't open. Stopped before tapping the same button again.")
                     }
                     if turn.missedPoint?.repeats(action) == true {
-                        throw TaskFailure.phone("The last taps didn't change the controls. Stopped before tapping there again.")
+                        if turn.missedPoint?.warned == true {
+                            throw TaskFailure.phone("The last taps didn't change the controls. Stopped before tapping there again.")
+                        }
+                        turn.missedPoint?.warned = true
+                        record(
+                            CompletedStep(
+                                action: action,
+                                outcome: "not tapped: repeated coordinate taps there did not change screen controls; try tap_text, swipe, or another control"
+                            ),
+                            for: turn.assignmentID
+                        )
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "Repeated coordinate taps at the same point did not change screen controls. Use tap <n>, tap_text \"...\", swipe, or pick a different visible element."
+                        return .lookAgain(afterTouching: touchedPhone)
                     }
                     if action.isTap, let conflict = observation.conflictingTap(action, instruction: heard(in: turn)) {
                         record(CompletedStep(action: action, outcome: conflict), for: turn.assignmentID)
@@ -1204,7 +1227,9 @@ public actor AgentLoop {
                         }) != nil {
                             preMutationObservation = observation
                             emit(.acting(action, detail: heard(in: turn)))
-                            try await performTypeAndSubmit(text, decidedFrom: observation, turn: &turn)
+                            guard try await performTypeAndSubmit(text, decidedFrom: observation, turn: &turn) else {
+                                return .lookAgain(afterTouching: touchedPhone)
+                            }
                             expectsEditor = false
                             turn.unconfirmedEditor = nil
                             touchedPhone = true
@@ -1264,7 +1289,9 @@ public actor AgentLoop {
                     let isStateChanging = Self.isStateChangingAction(action, on: observation)
                     if isStateChanging { preMutationObservation = observation }
                     emit(.acting(action, detail: heard(in: turn)))
-                    try await perform(together, decidedFrom: observation, turn: &turn)
+                    guard try await perform(together, decidedFrom: observation, turn: &turn) else {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
                     expectsEditor = together.last.flatMap { observation.target(of: $0)?.editorKind } != nil
                     if trustAfter != .asObserved { turn.unconfirmedEditor = nil }
                     touchedPhone = true
@@ -1620,7 +1647,10 @@ public actor AgentLoop {
     /// they are in flight: the next turn's model should know what may have happened.
     ///
     /// `actions` is one action, or several taps for the phone to send together.
-    private func perform(_ actions: [Action], decidedFrom observation: Observation, turn: inout Turn) async throws {
+    /// Returns `false` when a recoverable per-action runner error occurred (recorded in history so
+    /// the model can observe the screen again and pick another action instead of aborting the task).
+    @discardableResult
+    private func perform(_ actions: [Action], decidedFrom observation: Observation, turn: inout Turn) async throws -> Bool {
         func target(_ action: Action) -> String { observation.target(of: action)?.label ?? "" }
         do {
             if actions.count == 1 {
@@ -1635,6 +1665,15 @@ public actor AgentLoop {
                     record(CompletedStep(action: action, target: target(action), outcome: "interrupted; it may not have happened"), for: turn.assignmentID)
                 }
                 throw CancellationError()
+            }
+            if let recoverable = (error as? any RecoverablePhoneActionError)?.recoverableActionOutcome {
+                let detail = TaskFailure.describe(recoverable)
+                for action in actions {
+                    record(CompletedStep(action: action, target: target(action), outcome: "failed: \(detail)"), for: turn.assignmentID)
+                }
+                turn.forceScreenshotNextLook = true
+                turn.pendingRecoveryHint = "The last phone action failed (\(detail)). Inspect the current screen and choose a different action (for example, tap an input field before typing, choose another visible control, or open the parent app)."
+                return false
             }
             let failure = TaskFailure.phone(TaskFailure.describe(error))
             for action in actions {
@@ -1651,11 +1690,13 @@ public actor AgentLoop {
         turn.metrics.actions += actions.count
         if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
         try Task.checkCancellation()
+        return true
     }
 
     /// Sends adjacent `.type(text:)` + `.enter` in one combined `type(submit: true)` runner call
     /// while recording both steps in history and metrics.
-    private func performTypeAndSubmit(_ text: String, decidedFrom observation: Observation, turn: inout Turn) async throws {
+    @discardableResult
+    private func performTypeAndSubmit(_ text: String, decidedFrom observation: Observation, turn: inout Turn) async throws -> Bool {
         do {
             try await phone.perform(typeAndSubmit: text, decidedFrom: observation)
         } catch {
@@ -1664,6 +1705,14 @@ public actor AgentLoop {
                 record(CompletedStep(action: .type(text: text), outcome: "interrupted; it may not have happened"), for: turn.assignmentID)
                 record(CompletedStep(action: .enter, outcome: "interrupted; it may not have happened"), for: turn.assignmentID)
                 throw CancellationError()
+            }
+            if let recoverable = (error as? any RecoverablePhoneActionError)?.recoverableActionOutcome {
+                let detail = TaskFailure.describe(recoverable)
+                record(CompletedStep(action: .type(text: text), outcome: "failed: \(detail)"), for: turn.assignmentID)
+                record(CompletedStep(action: .enter, outcome: "failed: \(detail)"), for: turn.assignmentID)
+                turn.forceScreenshotNextLook = true
+                turn.pendingRecoveryHint = "Typing failed (\(detail)). Tap the text/search field first, then type."
+                return false
             }
             let failure = TaskFailure.phone(TaskFailure.describe(error))
             record(CompletedStep(action: .type(text: text), outcome: "failed: \(failure.detail)"), for: turn.assignmentID)
@@ -1677,6 +1726,7 @@ public actor AgentLoop {
         turn.metrics.actions += 2
         if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
         try Task.checkCancellation()
+        return true
     }
 
     /// Runs a phone request for a turn or local command. Its failure becomes a
@@ -1748,13 +1798,14 @@ public actor AgentLoop {
         return nil
     }
 
+    @discardableResult
     private func performTapText(
         _ tapAction: Action,
         originalAction: Action,
         originalLabel: String,
         decidedFrom observation: Observation,
         turn: inout Turn
-    ) async throws {
+    ) async throws -> Bool {
         let targetName = observation.target(of: tapAction)?.label ?? originalLabel
         do {
             try await phone.perform(tapAction, decidedFrom: observation)
@@ -1765,6 +1816,15 @@ public actor AgentLoop {
                                      outcome: "interrupted; it may not have happened"),
                        for: turn.assignmentID)
                 throw CancellationError()
+            }
+            if let recoverable = (error as? any RecoverablePhoneActionError)?.recoverableActionOutcome {
+                let detail = TaskFailure.describe(recoverable)
+                record(CompletedStep(action: originalAction, target: targetName,
+                                     outcome: "failed: \(detail)"),
+                       for: turn.assignmentID)
+                turn.forceScreenshotNextLook = true
+                turn.pendingRecoveryHint = "Tapping '\(targetName)' failed (\(detail)). Inspect the current screen and choose another visible control."
+                return false
             }
             let failure = TaskFailure.phone(TaskFailure.describe(error))
             record(CompletedStep(action: originalAction, target: targetName,
@@ -1778,6 +1838,7 @@ public actor AgentLoop {
         turn.metrics.actions += 1
         if turn.firstPerformedAt == nil { turn.firstPerformedAt = clock.now() }
         try Task.checkCancellation()
+        return true
     }
 
     /// Scrolls locally up to `maxScrolls` pages searching for a control matching `label`, so

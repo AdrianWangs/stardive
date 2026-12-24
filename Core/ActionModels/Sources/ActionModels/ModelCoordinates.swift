@@ -15,14 +15,34 @@ public enum ModelCoordinates: Sendable, Equatable {
         let normalizedPrefixes = [
             "google/gemini-",
             "gemini-",
-            "qwen/qwen3-vl",
-            "qwen/qwen3.5",
-            "qwen/qwen3.8",
+            "qwen/qwen3",
+            "qwen3-",
+            "qwen3.",
             "qwen/qwen4",
+            "qwen4-",
+            "qwen4.",
+            "qwen/qvq",
+            "qvq-",
             "z-ai/glm-",
             "thudm/glm-",
+            "glm-4v",
+            "glm-4.5v",
+            "glm-4.6v",
+            "glm-5",
             "bytedance-seed/",
+            "bytedance/seed-",
             "bytedance/ui-tars",
+            "seed-",
+            "ui-tars",
+            "opengvlab/internvl",
+            "internvl",
+            "moonshotai/kimi-vl",
+            "moonshotai/kimi-k2.5",
+            "moonshotai/kimi-k3",
+            "kimi-vl",
+            "kimi-k2.5",
+            "kimi-k3",
+            "stepfun-ai/",
         ]
         if normalizedPrefixes.contains(where: { lower.hasPrefix($0) }) {
             return .normalized1000
@@ -40,7 +60,16 @@ public enum ModelCoordinates: Sendable, Equatable {
 
     /// `action` with a point tap written in this space converted to screen points.
     func toScreen(_ action: Action, width: Double, height: Double) -> Action {
-        guard case .tapPoint(let x, let y) = action, self == .normalized1000 else { return action }
+        guard case .tapPoint(let x, let y) = action else { return action }
+        // Some vision models emit 0.0-1.0 fractional ratios (e.g. `tap_xy 0.52 0.84`) even when
+        // prompted for points or 0-1000. Convert strict fractional pairs cleanly to screen points
+        // while leaving integer `(0, 0)` / `(1, 1)` untouched.
+        if width > 1, height > 1,
+           (0...1).contains(x), (0...1).contains(y),
+           (x != x.rounded() || y != y.rounded()) {
+            return .tapPoint(x: (x * width).rounded(), y: (y * height).rounded())
+        }
+        guard self == .normalized1000 else { return action }
         // Keep out-of-range coordinates off screen so the loop rejects them instead of tapping an edge.
         func points(_ value: Double, extent: Double) -> Double {
             let scaled = value * extent / 1000

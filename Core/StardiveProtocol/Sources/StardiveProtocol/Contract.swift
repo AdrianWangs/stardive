@@ -192,6 +192,14 @@ public extension PhoneControl {
     }
 }
 
+/// An error thrown by `PhoneControl.perform` caused by a single UI action failing (for example,
+/// typing with no focused field, an app not installed, or a stale element index) rather than a
+/// broken runner connection. When `recoverableActionOutcome` is non-nil, `AgentLoop` records it
+/// as a failed step and re-observes the screen so the model can recover instead of aborting.
+public protocol RecoverablePhoneActionError: Error, Sendable {
+    var recoverableActionOutcome: String? { get }
+}
+
 // MARK: - The model
 
 /// An action already performed for the current instruction, and how it went.

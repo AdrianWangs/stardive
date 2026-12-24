@@ -5,6 +5,7 @@ struct MissedPoint {
     let x: Double
     let y: Double
     private let repeated: Bool
+    var warned = false
 
     init(x: Double, y: Double, previous: MissedPoint?) {
         self.x = x

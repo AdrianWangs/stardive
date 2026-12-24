@@ -504,6 +504,46 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(h.statusLines.suffix(2), ["done Done|Pressed 7", "listening Listening"])
     }
 
+    func testRecoverablePhoneActionErrorReobservesAndRecoversWithoutAbortingTask() async {
+        struct RecoverableRPCError: RecoverablePhoneActionError {
+            let recoverableActionOutcome: String?
+        }
+        let h = Harness(screen: Screens.calculator)
+        h.phone.failNextPerform(error: RecoverableRPCError(recoverableActionOutcome: "No input field focused"))
+        h.model.reply(.type(text: "123"))
+        h.model.reply(.tap(element: 2), .done(summary: "Recovered"))
+
+        await h.say("输入123")
+        await h.backToListening()
+
+        XCTAssertEqual(h.phone.performed.values, [.tap(element: 2)])
+        XCTAssertFalse(h.statuses.values.contains { $0.phase == .error }, "recoverable action failure must not abort with Phone Error")
+        XCTAssertEqual(h.model.requests.count, 2)
+        XCTAssertEqual(h.model.requests.values[1].history, [
+            CompletedStep(action: .type(text: "123"), outcome: "failed: No input field focused"),
+        ])
+        XCTAssertTrue(h.model.requests.values[1].recoveryHint.contains("No input field focused"))
+        XCTAssertEqual(h.statusLines.suffix(2), ["done Done|Recovered", "listening Listening"])
+    }
+
+    func testRepeatedMissedPointWarnsModelOnceAndAllowsRecoveryWithoutPhoneError() async {
+        let h = Harness(screen: Screens.screen(app: "com.example.shop", [
+            ScreenElement(index: 1, kind: "Button", label: "确认", x: 100, y: 700, width: 100, height: 44),
+        ]))
+        let deadPoint = Action.tapPoint(x: 200, y: 300)
+        h.model.reply(deadPoint)
+        h.model.reply(deadPoint)
+        h.model.reply(deadPoint) // 3rd tap at same dead point triggers non-fatal warning
+        h.model.reply(.tap(element: 1), .done(summary: "已确认"))
+
+        await h.say("点确认")
+        await h.backToListening()
+
+        XCTAssertEqual(h.phone.performed.values, [deadPoint, deadPoint, .tap(element: 1)])
+        XCTAssertFalse(h.statuses.values.contains { $0.phase == .error })
+        XCTAssertEqual(h.statusLines.suffix(2), ["done Done|已确认", "listening Listening"])
+    }
+
     func testAFailedLookEndsTheTaskBeforeTheModelIsAsked() async {
         let h = Harness()
         h.phone.failNextObserve("The runner is not reachable")

@@ -139,6 +139,7 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
     private var gate: Gate?
     private var gateHonoursCancellation = false
     private var nextPerformFailure: String?
+    private var nextPerformError: (any Error)?
     private var nextObserveFailure: String?
     private var clock: TestClock?
     private var performSeconds: TimeInterval = 0
@@ -206,7 +207,17 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
     }
 
     func failNextPerform(_ text: String) {
-        lock.withLock { nextPerformFailure = text }
+        lock.withLock {
+            nextPerformFailure = text
+            nextPerformError = nil
+        }
+    }
+
+    func failNextPerform(error: any Error) {
+        lock.withLock {
+            nextPerformError = error
+            nextPerformFailure = nil
+        }
     }
 
     func failNextObserve(_ text: String) {
@@ -243,13 +254,17 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
         beginRequest()
         defer { endRequest() }
         started.append(action)
-        let (gate, honoursCancellation, failure) = lock.withLock { () -> (Gate?, Bool, String?) in
-            defer { nextPerformFailure = nil }
-            return (self.gate, gateHonoursCancellation, nextPerformFailure)
+        let (gate, honoursCancellation, failure, customError) = lock.withLock { () -> (Gate?, Bool, String?, (any Error)?) in
+            defer {
+                nextPerformFailure = nil
+                nextPerformError = nil
+            }
+            return (self.gate, gateHonoursCancellation, nextPerformFailure, nextPerformError)
         }
         if let gate, await !gate.opened(honouringCancellation: honoursCancellation) {
             throw CancellationError()
         }
+        if let customError { throw customError }
         if let failure { throw FakeFailure(failure) }
         let (clock, seconds) = lock.withLock { (self.clock, performSeconds) }
         clock?.advance(by: seconds)

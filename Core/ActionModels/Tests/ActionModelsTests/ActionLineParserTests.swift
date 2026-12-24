@@ -115,4 +115,24 @@ final class ActionLineParserTests: XCTestCase {
         XCTAssertEqual(parser.feed(#"say "Done, tap the button 2done""# + "\n"), [.say(text: "Done, tap the button 2done")])
         XCTAssertEqual(parser.feed("done Tapped 7, typed 8\n"), [.done(summary: "Tapped 7, typed 8")])
     }
+
+    func testThinkBlocksAreSuppressedDuringStreaming() {
+        let reply = """
+        <think>
+        Maybe I should tap 1 or home first?
+        tap 99
+        </think>
+        tap 2
+        <THINK>tap 88</THINK> tap_text "搜索"
+        done "OK"
+        """
+        var whole = ActionLineParser()
+        let expected: [Action] = [.tap(element: 2), .tapText(label: "搜索"), .done(summary: "OK")]
+        XCTAssertEqual(whole.feed(reply) + whole.finish(), expected)
+
+        var charByChar = ActionLineParser()
+        var streamed: [Action] = []
+        for ch in reply { streamed += charByChar.feed(String(ch)) }
+        XCTAssertEqual(streamed + charByChar.finish(), expected)
+    }
 }

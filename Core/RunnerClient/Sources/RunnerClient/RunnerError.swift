@@ -1,7 +1,8 @@
 import Foundation
+import StardiveProtocol
 
 /// What can go wrong talking to the iCTRL runner.
-public enum RunnerError: Error, Equatable, LocalizedError {
+public enum RunnerError: Error, Equatable, LocalizedError, RecoverablePhoneActionError {
     /// The client holds no credentials: pair first.
     case notPaired
     /// The user tapped Deny on the phone, or did not answer before the runner gave up (60 seconds).
@@ -30,6 +31,18 @@ public enum RunnerError: Error, Equatable, LocalizedError {
     case unknownElement(Int, listed: Int)
     /// The action is the agent loop's to handle, not the phone's (`confirm`, `say`, `done`).
     case notAPhoneAction(String)
+
+    public var recoverableActionOutcome: String? {
+        switch self {
+        case .rpc(let code, let message) where code != -32601:
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "runner error (\(code))" : trimmed
+        case .unknownElement(let index, let listed):
+            return "there is no element \(index) on the screen (listed \(listed))"
+        default:
+            return nil
+        }
+    }
 
     public var errorDescription: String? {
         switch self {

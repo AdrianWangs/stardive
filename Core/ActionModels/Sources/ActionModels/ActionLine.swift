@@ -18,6 +18,9 @@ public enum ActionLine {
     /// "s" or "seconds", and means 1 second when bare.
     public static func parse(_ line: String) -> Action? {
         var text = stripDecorations(Substring(line))
+        if text.first == "{", text.last == "}" {
+            return parseJSONAction(text)
+        }
         let keyword = text.prefix { $0.isASCII && ($0.isLetter || $0 == "_" || $0 == "-") }
         text = text.dropFirst(keyword.count)
         guard !keyword.isEmpty, startsWithSeparator(text) else { return nil }
@@ -26,40 +29,72 @@ public enum ActionLine {
         argument = unwrapParentheses(argument)
 
         switch keyword.lowercased() {
-        case "tap": return tap(argument)
-        case "tap_xy", "tap-xy", "tapxy": return point(argument).map { .tapPoint(x: $0.x, y: $0.y) }
-        case "tap_text", "tap-text", "taptext": return textArgument(argument).flatMap { $0.isEmpty ? nil : .tapText(label: $0) }
+        case "tap", "click", "press":
+            return tap(stripNamedParameter(argument, names: ["element", "index", "id", "n", "target"]))
+        case "tap_xy", "tap-xy", "tapxy", "click_xy", "click-xy", "clickxy":
+            return point(argument).map { .tapPoint(x: $0.x, y: $0.y) }
+        case "tap_text", "tap-text", "taptext", "click_text", "click-text", "clicktext":
+            let value = stripNamedParameter(argument, names: ["label", "text", "name", "target"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .tapText(label: $0) }
         case "scroll_to_text", "scroll-to-text", "scrolltotext":
-            return textArgument(argument).flatMap { $0.isEmpty ? nil : .scrollToText(label: $0) }
+            let value = stripNamedParameter(argument, names: ["label", "text", "name", "target", "query"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .scrollToText(label: $0) }
         case "double_tap", "double-tap", "doubletap":
-            return elementIndex(argument).map { .doubleTap(element: $0) }
+            let value = stripNamedParameter(argument, names: ["element", "index", "id", "n", "target"])
+            return elementIndex(value).map { .doubleTap(element: $0) }
         case "long_press", "long-press", "longpress":
-            return elementIndex(argument).map { .longPress(element: $0) }
+            let value = stripNamedParameter(argument, names: ["element", "index", "id", "n", "target"])
+            return elementIndex(value).map { .longPress(element: $0) }
         case "clear_text", "clear-text", "cleartext", "clear":
             return isNote(argument) ? .clearText : nil
-        case "type": return quoted(argument).map { .type(text: $0) }
-        case "enter": return isNote(argument) ? .enter : nil
-        case "home": return isNote(argument) ? .home : nil
-        case "swipe": return swipe(argument)
-        case "open": return textArgument(argument).flatMap { $0.isEmpty ? nil : .open(app: $0) }
+        case "type", "input", "input_text", "input-text", "enter_text", "enter-text":
+            let value = stripNamedParameter(argument, names: ["text", "value", "content"])
+            return quoted(value).map { .type(text: $0) }
+        case "enter", "press_enter", "press-enter", "return", "submit":
+            return isNote(argument) ? .enter : nil
+        case "home", "go_home", "go-home", "press_home", "press-home":
+            return isNote(argument) ? .home : nil
+        case "swipe":
+            return swipe(stripNamedParameter(argument, names: ["direction", "dir"]))
+        case "scroll":
+            return scroll(stripNamedParameter(argument, names: ["direction", "dir"]))
+        case "go_back", "go-back", "navigate_back", "navigate-back":
+            return isNote(argument) ? .swipe(.right) : nil
+        case "open", "launch", "launch_app", "launch-app", "open_app", "open-app":
+            let value = stripNamedParameter(argument, names: ["app", "name", "app_name", "target"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .open(app: $0) }
         case "open_url", "open-url", "openurl":
-            return textArgument(argument).flatMap { $0.isEmpty ? nil : .openURL(url: $0) }
-        case "wait": return wait(argument)
-        case "plan": return textArgument(argument).flatMap { $0.isEmpty ? nil : .plan(steps: $0) }
-        case "note": return textArgument(argument).flatMap { $0.isEmpty ? nil : .note(text: $0) }
+            let value = stripNamedParameter(argument, names: ["url", "uri", "link"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .openURL(url: $0) }
+        case "wait":
+            return wait(stripNamedParameter(argument, names: ["seconds", "duration", "time", "sec"]))
+        case "plan":
+            let value = stripNamedParameter(argument, names: ["steps", "plan", "text"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .plan(steps: $0) }
+        case "note":
+            let value = stripNamedParameter(argument, names: ["text", "fact", "note", "content"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .note(text: $0) }
         case "need_help", "need-help", "needhelp":
-            return textArgument(argument).flatMap { $0.isEmpty ? nil : .needHelp(reason: $0) }
+            let value = stripNamedParameter(argument, names: ["reason", "message", "text"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .needHelp(reason: $0) }
         case "load_script_guide", "load-script-guide", "load_script", "load-script":
             return isNote(argument) ? .loadScriptGuide : nil
         case "run_script", "run-script", "runscript":
-            return quoted(argument).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .runScript($0) }
+            let value = stripNamedParameter(argument, names: ["script", "source", "code"])
+            return quoted(value).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .runScript($0) }
         case "script":
             return inlineScriptBlock(argument).map { .runScript($0) }
         case "save_skill", "save-skill", "saveskill":
             return saveSkill(argument)
-        case "confirm": return textArgument(argument).map { .confirm(what: $0) }
-        case "say": return textArgument(argument).flatMap { $0.isEmpty ? nil : .say(text: $0) }
-        case "done": return textArgument(argument).map { .done(summary: $0) }
+        case "confirm":
+            let value = stripNamedParameter(argument, names: ["what", "action", "message", "text"])
+            return textArgument(value).map { .confirm(what: $0) }
+        case "say":
+            let value = stripNamedParameter(argument, names: ["text", "message", "content"])
+            return textArgument(value).flatMap { $0.isEmpty ? nil : .say(text: $0) }
+        case "done":
+            let value = stripNamedParameter(argument, names: ["summary", "text", "message"])
+            return textArgument(value).map { .done(summary: $0) }
         default: return nil
         }
     }
@@ -124,6 +159,151 @@ public enum ActionLine {
         guard let direction = SwipeDirection(rawValue: word.lowercased()),
               isNote(argument.drop { isQuote($0) }.dropFirst(word.count).drop { isQuote($0) }) else { return nil }
         return .swipe(direction)
+    }
+
+    /// Interprets content-scroll verbs (`scroll down` -> finger swipes `.up` to reveal lower items;
+    /// `scroll up` -> finger swipes `.down`).
+    private static func scroll(_ argument: Substring) -> Action? {
+        let word = argument.drop { isQuote($0) }.prefix { $0.isLetter }
+        guard isNote(argument.drop { isQuote($0) }.dropFirst(word.count).drop { isQuote($0) }) else { return nil }
+        switch word.lowercased() {
+        case "down": return .swipe(.up)
+        case "up": return .swipe(.down)
+        case "left": return .swipe(.left)
+        case "right": return .swipe(.right)
+        default: return nil
+        }
+    }
+
+    /// Strips a leading keyword-argument prefix like `element=5`, `label: "外卖"`, or `text="hello"`.
+    private static func stripNamedParameter(_ argument: Substring, names: [String]) -> Substring {
+        let trimmed = argument.drop { $0.isWhitespace }
+        let name = trimmed.prefix { $0.isASCII && ($0.isLetter || $0 == "_") }
+        guard !name.isEmpty, names.contains(name.lowercased()) else { return argument }
+        let afterName = trimmed.dropFirst(name.count).drop { $0.isWhitespace }
+        guard let sep = afterName.first, sep == "=" || sep == ":" else { return argument }
+        return afterName.dropFirst().drop { $0.isWhitespace }
+    }
+
+    /// Fallback parser for single-line JSON action objects emitted by models trained on JSON tool calls
+    /// (e.g. `{"action":"tap","element":5}` or `{"name":"tap_xy","args":{"x":200,"y":400}}`).
+    private static func parseJSONAction(_ text: Substring) -> Action? {
+        guard let data = String(text).data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let verbKeys = ["action", "type", "tool", "name", "command"]
+        guard let rawVerb = verbKeys.compactMap({ root[$0] as? String }).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(), !rawVerb.isEmpty else {
+            return nil
+        }
+        var payload = root
+        for nestedKey in ["args", "arguments", "parameters", "params"] {
+            if let nested = root[nestedKey] as? [String: Any] {
+                for (k, v) in nested { payload[k] = v }
+            }
+        }
+        func intValue(_ keys: [String]) -> Int? {
+            for key in keys {
+                if let n = payload[key] as? Int { return n }
+                if let d = payload[key] as? Double, d == d.rounded() { return Int(d) }
+                if let s = payload[key] as? String, let n = Int(s.trimmingCharacters(in: .whitespaces)) { return n }
+            }
+            return nil
+        }
+        func doubleValue(_ keys: [String]) -> Double? {
+            for key in keys {
+                if let d = payload[key] as? Double { return d }
+                if let n = payload[key] as? Int { return Double(n) }
+                if let s = payload[key] as? String, let d = Double(s.trimmingCharacters(in: .whitespaces)) { return d }
+            }
+            return nil
+        }
+        func stringValue(_ keys: [String]) -> String? {
+            for key in keys {
+                if let s = payload[key] as? String { return s }
+            }
+            return nil
+        }
+        func pointValue() -> (x: Double, y: Double)? {
+            if let x = doubleValue(["x"]), let y = doubleValue(["y"]) { return (x, y) }
+            for key in ["coordinate", "coordinates", "point", "pos", "position"] {
+                if let arr = payload[key] as? [Any], arr.count >= 2 {
+                    let x = (arr[0] as? Double) ?? (arr[0] as? Int).map(Double.init)
+                    let y = (arr[1] as? Double) ?? (arr[1] as? Int).map(Double.init)
+                    if let x, let y { return (x, y) }
+                }
+            }
+            return nil
+        }
+
+        switch rawVerb {
+        case "tap", "click", "press":
+            if let n = intValue(["element", "index", "id", "n", "target"]), n >= 1 { return .tap(element: n) }
+            if let p = pointValue() { return .tapPoint(x: p.x, y: p.y) }
+            return nil
+        case "tap_xy", "tap-xy", "tapxy", "click_xy", "click-xy", "clickxy":
+            return pointValue().map { .tapPoint(x: $0.x, y: $0.y) }
+        case "tap_text", "tap-text", "taptext", "click_text", "click-text", "clicktext":
+            guard let label = stringValue(["label", "text", "name", "target"]), !label.isEmpty else { return nil }
+            return .tapText(label: label)
+        case "scroll_to_text", "scroll-to-text", "scrolltotext":
+            guard let label = stringValue(["label", "text", "name", "target", "query"]), !label.isEmpty else { return nil }
+            return .scrollToText(label: label)
+        case "double_tap", "double-tap", "doubletap":
+            guard let n = intValue(["element", "index", "id", "n", "target"]), n >= 1 else { return nil }
+            return .doubleTap(element: n)
+        case "long_press", "long-press", "longpress":
+            guard let n = intValue(["element", "index", "id", "n", "target"]), n >= 1 else { return nil }
+            return .longPress(element: n)
+        case "clear_text", "clear-text", "cleartext", "clear":
+            return .clearText
+        case "type", "input", "input_text", "input-text", "enter_text", "enter-text":
+            guard let text = stringValue(["text", "value", "content"]) else { return nil }
+            return .type(text: text)
+        case "enter", "press_enter", "press-enter", "return", "submit":
+            return .enter
+        case "home", "go_home", "go-home", "press_home", "press-home":
+            return .home
+        case "swipe":
+            guard let dir = stringValue(["direction", "dir"])?.lowercased(),
+                  let direction = SwipeDirection(rawValue: dir) else { return nil }
+            return .swipe(direction)
+        case "scroll":
+            guard let dir = stringValue(["direction", "dir"])?.lowercased() else { return nil }
+            return scroll(dir[...])
+        case "go_back", "go-back", "navigate_back", "navigate-back":
+            return .swipe(.right)
+        case "open", "launch", "launch_app", "launch-app", "open_app", "open-app":
+            guard let app = stringValue(["app", "name", "app_name", "target"]), !app.isEmpty else { return nil }
+            return .open(app: app)
+        case "open_url", "open-url", "openurl":
+            guard let url = stringValue(["url", "uri", "link"]), !url.isEmpty else { return nil }
+            return .openURL(url: url)
+        case "wait":
+            return .wait(seconds: doubleValue(["seconds", "duration", "time", "sec"]) ?? 1)
+        case "plan":
+            guard let steps = stringValue(["steps", "plan", "text"]), !steps.isEmpty else { return nil }
+            return .plan(steps: steps)
+        case "note":
+            guard let note = stringValue(["text", "fact", "note", "content"]), !note.isEmpty else { return nil }
+            return .note(text: note)
+        case "need_help", "need-help", "needhelp":
+            guard let reason = stringValue(["reason", "message", "text"]), !reason.isEmpty else { return nil }
+            return .needHelp(reason: reason)
+        case "load_script_guide", "load-script-guide", "load_script", "load-script":
+            return .loadScriptGuide
+        case "confirm":
+            return .confirm(what: stringValue(["what", "action", "message", "text"]) ?? "")
+        case "say":
+            guard let text = stringValue(["text", "message", "content"]), !text.isEmpty else { return nil }
+            return .say(text: text)
+        case "done":
+            return .done(summary: stringValue(["summary", "text", "message"]) ?? "")
+        default:
+            return nil
+        }
     }
 
     private static func wait(_ argument: Substring) -> Action? {

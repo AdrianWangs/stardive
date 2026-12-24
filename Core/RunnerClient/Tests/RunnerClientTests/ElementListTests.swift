@@ -237,6 +237,21 @@ final class ElementListTests: XCTestCase {
         XCTAssertEqual(elements.map(\.label), ["Message", "Send"])
     }
 
+    func testTallTextViewExtendingUnderKeyboardIsClippedAboveKeyboardTop() {
+        let nodes = PageSource.parse("""
+        Application, label: 'Notes', {{0, 0}, {402, 874}}
+          TextView, label: 'Body', {{16, 120}, {370, 720}}
+          Button, label: 'Buried', {{16, 650}, {370, 44}}
+          Keyboard, {{0, 520}, {402, 354}}
+            Key, label: 'a', {{4, 540}, {36, 46}}
+        """)
+        let elements = ElementList.elements(from: nodes, screen: Frame(x: 0, y: 0, width: 402, height: 874))
+        XCTAssertEqual(elements.map(\.label), ["Body"])
+        XCTAssertEqual(elements[0].y, 120)
+        XCTAssertEqual(elements[0].height, 400)
+        XCTAssertLessThan(elements[0].centerY, 520)
+    }
+
     func testRemoteBottomSheetWithoutNavigationBarTranslatesLocalCoordinates() {
         let nodes = PageSource.parse("""
         Application, label: 'Shop', {{0, 0}, {402, 874}}

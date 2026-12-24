@@ -33,7 +33,7 @@ public enum ActionPrompt {
         clear_text              clear existing text in the focused field
         type "<text>"           type into the focused field
         enter                   press the keyboard's Return, Search or Send key
-        swipe <up|down|left|right>
+        swipe <up|down|left|right>  finger direction (swipe up scrolls down to reveal lower content)
         home                    go to the Home Screen
         open "<app name>"       open an app directly
         open_url "<url>"        open a URL or app deep link directly (e.g. https://, weixin://)
@@ -75,6 +75,8 @@ public enum ActionPrompt {
         (such as opening the named app), then stop without done; reply wait if nothing is certain yet.
         - Steps already taken were on earlier screens; numbers refer to those screens and ok only means the touch \
         was sent. Check the current screen before continuing; never repeat a send, post, payment or deletion.
+        - Output ONLY valid action lines (no prose, no JSON, no <think> tags, and no Android "back"—on iOS tap the \
+        top-left Back/返回 button).
         """
         if includeScriptGuide {
             prompt += """

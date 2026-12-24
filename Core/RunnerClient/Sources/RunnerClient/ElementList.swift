@@ -40,13 +40,18 @@ enum ElementList {
             defer { ancestors.append(entry) }
 
             guard !inKeyboard, listedKinds.contains(node.kind),
-                  let visible = node.frame.intersection(sheet ?? screen),
+                  var visible = node.frame.intersection(sheet ?? screen),
                   visible.width >= minimumVisibleSide, visible.height >= minimumVisibleSide else { continue }
             // Skip underlying app controls buried behind a visible keyboard so taps never land on
-            // keyboard keys instead of the occluded control. Controls on an accessory bar above
-            // the keyboard keep centerY < effectiveKeyboardTop and stay listed.
-            if let kbTop = effectiveKeyboardTop, visible.y + visible.height / 2 >= kbTop + 2 {
-                continue
+            // keyboard keys instead of the occluded control. Tall controls (like a note TextView)
+            // that start well above the keyboard and extend underneath it are clipped to their
+            // visible portion above the keyboard so tapping their center stays above the keys.
+            if let kbTop = effectiveKeyboardTop {
+                if visible.y + 20 <= kbTop && visible.maxY > kbTop {
+                    visible = Frame(x: visible.x, y: visible.y, width: visible.width, height: kbTop - visible.y)
+                } else if visible.y + visible.height / 2 >= kbTop + 2 {
+                    continue
+                }
             }
             let label = displayLabel(node)
             guard !label.isEmpty || !node.identifier.isEmpty else { continue }

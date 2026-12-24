@@ -610,6 +610,105 @@ final class FakeRunnerTests: XCTestCase {
         ])
     }
 
+    func testChineseSystemAppsAndSuffixStrippingLaunchDirectly() async throws {
+        let runner = try await FakeRunner { request in
+            if request.method == "launch_app" {
+                return .result(["launched": true])
+            }
+            return .rpcError(code: -32601, message: "Unexpected call \(request.method)")
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        let obs = Observation(jpeg: nil, width: 402, height: 874, elements: [])
+
+        for app in ["设置", "相册", "计算器", "备忘录", "美团App", "微信应用", "淘宝客户端"] {
+            try await client.perform(.open(app: app), decidedFrom: obs)
+        }
+        let launched = runner.calls.compactMap { $0.params["bundle_id"]?.stringValue }
+        XCTAssertEqual(launched, [
+            "com.apple.Preferences",
+            "com.apple.mobileslideshow",
+            "com.apple.calculator",
+            "com.apple.mobilenotes",
+            "com.meituan.imeituan",
+            "com.tencent.xin",
+            "com.taobao.taobao4iphone",
+        ])
+        XCTAssertEqual(RunnerClient.appLookupSpec(for: "WhatsApp").queries, ["WhatsApp"])
+    }
+
+    func testTypeRetriesWithVisibleInputFieldCoordinatesWhenUnfocused() async throws {
+        let runner = try await FakeRunner { request in
+            guard request.method == "type" else { return .result([:]) }
+            if request.params["x"] == nil {
+                return .rpcError(code: -32603, message: "No input field is focused")
+            }
+            return .result(["message": "ok"])
+        }
+        defer { runner.stop() }
+        let searchScreen = Observation(jpeg: nil, width: 402, height: 874, elements: [
+            ScreenElement(index: 1, kind: "Button", label: "取消", x: 340, y: 60, width: 50, height: 36),
+            ScreenElement(index: 2, kind: "SearchField", label: "搜索商家", x: 16, y: 60, width: 310, height: 36),
+        ])
+
+        try await runner.client().perform(typeAndSubmit: "麻辣烫", decidedFrom: searchScreen)
+        XCTAssertEqual(runner.calls, [
+            .init("type", ["text": "麻辣烫", "submit": true, "check_existing": false, "settle": false]),
+            .init("type", ["text": "麻辣烫", "submit": true, "check_existing": false, "settle": false, "x": 171, "y": 78]),
+        ])
+    }
+
+    func testNearEdgeCoordinatesClampInsideScreenBounds() async throws {
+        let runner = try await FakeRunner { _ in .result(["message": "ok"]) }
+        defer { runner.stop() }
+        let obs = Observation(jpeg: nil, width: 402, height: 874, elements: [])
+
+        try await runner.client().perform(.tapPoint(x: 402.5, y: 874.5), decidedFrom: obs)
+        try await runner.client().perform(.tapPoint(x: 0, y: 0), decidedFrom: obs)
+        XCTAssertEqual(runner.calls, [
+            .init("tap_points", tapPoints([401.5, 873.5])),
+            .init("tap_points", tapPoints([0.5, 0.5])),
+        ])
+        let farOut = RunnerClient.clampPoint((-10, 1200), in: obs)
+        XCTAssertEqual(farOut.x, -10)
+        XCTAssertEqual(farOut.y, 1200)
+    }
+
+    func testObserveRetriesOnceAfterTransientDimensionMismatch() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.withLock { value += 1; return value } }
+        }
+        let shots = Counter()
+        let runner = try await FakeRunner { call in
+            switch call.method {
+            case "page_source":
+                return .result(["source": "Application, {{0, 0}, {402, 874}}"])
+            case "screenshot":
+                if shots.next() == 1 {
+                    return .result(["data": "AQID", "point_width": 874, "point_height": 402])
+                }
+                return .result(["data": "AQID", "point_width": 402, "point_height": 874])
+            default:
+                return .rpcError(code: -32601, message: "Unexpected call")
+            }
+        }
+        defer { runner.stop() }
+        let seen = try await runner.client().observe(includeImage: true)
+        XCTAssertEqual([seen.width, seen.height], [402, 874])
+        XCTAssertEqual(runner.calls.filter { $0.method == "screenshot" }.count, 2)
+    }
+
+    func testRecoverableActionOutcomeDistinguishesPerActionErrorsFromTransportErrors() {
+        XCTAssertEqual(RunnerError.rpc(code: -32603, message: "No input field").recoverableActionOutcome, "No input field")
+        XCTAssertNotNil(RunnerError.unknownElement(9, listed: 5).recoverableActionOutcome)
+        XCTAssertNil(RunnerError.rpc(code: -32601, message: "Method not found").recoverableActionOutcome)
+        XCTAssertNil(RunnerError.unreachable("connection refused").recoverableActionOutcome)
+        XCTAssertNil(RunnerError.timeout(method: "tap", seconds: 5).recoverableActionOutcome)
+        XCTAssertNil(RunnerError.phoneLocked.recoverableActionOutcome)
+    }
+
     private func assertThrows(_ expected: RunnerError, _ body: () async throws -> Void,
                               file: StaticString = #filePath, line: UInt = #line) async {
         do {

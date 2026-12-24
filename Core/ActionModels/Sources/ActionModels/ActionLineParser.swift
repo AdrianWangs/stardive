@@ -9,6 +9,7 @@ import StardiveProtocol
 /// "tap 37, tap 40". The text of `type`, `say`, `open`, `confirm` and `done` is never split.
 public struct ActionLineParser: Sendable {
     private var pending = ""
+    private var inThinkBlock = false
     private var inScriptBlock = false
     private var scriptBraceDepth = 0
     private var scriptBuffer: [String] = []
@@ -30,6 +31,7 @@ public struct ActionLineParser: Sendable {
     public mutating func finish() -> [Action] {
         defer {
             pending = ""
+            inThinkBlock = false
             inScriptBlock = false
             scriptBraceDepth = 0
             scriptBuffer = []
@@ -45,11 +47,15 @@ public struct ActionLineParser: Sendable {
     }
 
     private mutating func processLine(_ rawLine: Substring) -> [Action] {
-        let line = String(rawLine)
-        if inScriptBlock {
-            return consumeScriptLine(line)
+        let visible = stripThinkBlocks(from: rawLine)
+        guard !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
         }
-        if let start = Self.scriptBlockStart(onLine: rawLine) {
+        let visibleSlice = visible[...]
+        if inScriptBlock {
+            return consumeScriptLine(visible)
+        }
+        if let start = Self.scriptBlockStart(onLine: visibleSlice) {
             if let closed = start.closedInline {
                 return closed.isEmpty ? [] : [.runScript(closed)]
             }
@@ -58,7 +64,36 @@ public struct ActionLineParser: Sendable {
             scriptBuffer = start.initialBody.isEmpty ? [] : [start.initialBody]
             return []
         }
-        return Self.actions(onLine: rawLine)
+        return Self.actions(onLine: visibleSlice)
+    }
+
+    /// Removes `<think>...</think>` reasoning blocks (both inline and multi-line, case-insensitive)
+    /// so models that leak chain-of-thought into `delta.content` never execute stray actions inside
+    /// their thinking block.
+    private mutating func stripThinkBlocks(from rawLine: Substring) -> String {
+        let text = String(rawLine)
+        var cursor = text.startIndex
+        var kept = ""
+        while cursor < text.endIndex {
+            if inThinkBlock {
+                if let closeRange = text.range(of: "</think>", options: .caseInsensitive, range: cursor..<text.endIndex) {
+                    inThinkBlock = false
+                    cursor = closeRange.upperBound
+                } else {
+                    return kept
+                }
+            } else {
+                if let openRange = text.range(of: "<think>", options: .caseInsensitive, range: cursor..<text.endIndex) {
+                    kept += text[cursor..<openRange.lowerBound]
+                    inThinkBlock = true
+                    cursor = openRange.upperBound
+                } else {
+                    kept += text[cursor..<text.endIndex]
+                    return kept
+                }
+            }
+        }
+        return kept
     }
 
     private mutating func consumeScriptLine(_ line: String) -> [Action] {
@@ -159,6 +194,9 @@ public struct ActionLineParser: Sendable {
         "clear_text", "type", "enter", "swipe", "home", "open", "open_url", "wait",
         "plan", "note", "need_help", "load_script_guide", "load_script",
         "run_script", "script", "save_skill", "confirm", "say", "done",
+        "click", "click_xy", "click_text", "press", "input", "input_text", "enter_text",
+        "launch", "launch_app", "open_app", "press_enter", "return", "submit",
+        "go_home", "press_home", "scroll", "go_back", "navigate_back",
     ]
 
     /// The actions on `line`: the pieces of a split line when there are two or more and every
