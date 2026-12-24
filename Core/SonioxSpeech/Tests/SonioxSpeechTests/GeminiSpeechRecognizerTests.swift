@@ -77,6 +77,13 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         let setup = try XCTUnwrap(setupJSON["setup"] as? [String: Any])
         XCTAssertEqual(setup["model"] as? String, "models/gemini-transcribe-live-1")
         XCTAssertNotNil(setup["inputAudioTranscription"])
+        let realtimeInputConfig = try XCTUnwrap(setup["realtimeInputConfig"] as? [String: Any])
+        let aad = try XCTUnwrap(realtimeInputConfig["automaticActivityDetection"] as? [String: Any])
+        XCTAssertEqual(aad["disabled"] as? Bool, false)
+        XCTAssertEqual(aad["startOfSpeechSensitivity"] as? String, "START_SENSITIVITY_LOW")
+        XCTAssertEqual(aad["endOfSpeechSensitivity"] as? String, "END_SENSITIVITY_HIGH")
+        XCTAssertEqual(aad["prefixPaddingMs"] as? Int, 120)
+        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 500)
 
         let collected = Task { () -> [SpeechEvent] in
             var out: [SpeechEvent] = []
@@ -94,6 +101,30 @@ final class GeminiSpeechRecognizerTests: XCTestCase {
         await recognizer.stop()
 
         XCTAssertEqual(events, [.partial("帮我打开"), .partial("帮我打开设置"), .utterance("帮我打开设置")])
+    }
+
+    func testGeminiLiveCustomActivityDetectionConfigInSetupJSON() throws {
+        let recognizer = GeminiSpeechRecognizer(
+            apiKey: "AIzaTestKey",
+            model: .live1,
+            activityDetection: .init(
+                startOfSpeechSensitivity: .high,
+                endOfSpeechSensitivity: .low,
+                prefixPaddingMs: 200,
+                silenceDurationMs: 700
+            )
+        )
+        let setupText = try recognizer.setupJSON()
+        let setupJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(setupText.utf8)) as? [String: Any])
+        let setup = try XCTUnwrap(setupJSON["setup"] as? [String: Any])
+        XCTAssertEqual(setup["model"] as? String, "models/gemini-live-1")
+        let realtimeInputConfig = try XCTUnwrap(setup["realtimeInputConfig"] as? [String: Any])
+        let aad = try XCTUnwrap(realtimeInputConfig["automaticActivityDetection"] as? [String: Any])
+        XCTAssertEqual(aad["disabled"] as? Bool, false)
+        XCTAssertEqual(aad["startOfSpeechSensitivity"] as? String, "START_SENSITIVITY_HIGH")
+        XCTAssertEqual(aad["endOfSpeechSensitivity"] as? String, "END_SENSITIVITY_LOW")
+        XCTAssertEqual(aad["prefixPaddingMs"] as? Int, 200)
+        XCTAssertEqual(aad["silenceDurationMs"] as? Int, 700)
     }
 
     func testGeminiLiveFlushesAfterSilenceDebounceWithoutTurnComplete() async throws {

@@ -42,6 +42,7 @@ final class SessionController: ObservableObject {
         static let stepLimit = "stepLimit"
         static let visionPolicy = "visionPolicy"
         static let autoMuteWhileActing = "autoMuteWhileActing"
+        static let voiceProcessingEnabled = "voiceProcessingEnabled"
         static let riskConfirmationMode = "riskConfirmationMode"
         static let dualModelEnabled = "dualModelEnabled"
         static let plannerActionModel = "plannerActionModel"
@@ -433,6 +434,14 @@ final class SessionController: ObservableObject {
         defaults.set(value, forKey: PreferenceKey.autoMuteWhileActing)
     }
 
+    static func loadVoiceProcessingEnabled(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: PreferenceKey.voiceProcessingEnabled) as? Bool ?? true
+    }
+
+    static func saveVoiceProcessingEnabled(_ value: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: PreferenceKey.voiceProcessingEnabled)
+    }
+
     static func loadRiskConfirmationPreference(from defaults: UserDefaults = .standard) -> RiskConfirmationPreference {
         if let raw = defaults.string(forKey: PreferenceKey.riskConfirmationMode),
            let pref = RiskConfirmationPreference(rawValue: raw) {
@@ -552,6 +561,9 @@ final class SessionController: ObservableObject {
     }
     @Published var autoMuteWhileActing = SessionController.loadAutoMuteWhileActing() {
         didSet { SessionController.saveAutoMuteWhileActing(autoMuteWhileActing) }
+    }
+    @Published var voiceProcessingEnabled = SessionController.loadVoiceProcessingEnabled() {
+        didSet { SessionController.saveVoiceProcessingEnabled(voiceProcessingEnabled) }
     }
     @Published var earlyStartWhileSpeaking = SessionController.loadEarlyStartWhileSpeaking() {
         didSet { SessionController.saveEarlyStartWhileSpeaking(earlyStartWhileSpeaking) }
@@ -747,7 +759,7 @@ final class SessionController: ObservableObject {
             if listening {
                 try await startListening(loop: loop)
             } else {
-                try mic.start()
+                try mic.start(.meterOnly, voiceProcessing: voiceProcessingEnabled)
                 log.add("test session: speech is not recognised")
             }
             follow(loop)
@@ -1088,7 +1100,7 @@ final class SessionController: ObservableObject {
             } else {
                 self.speechStreamPaused = listening
                 self.mic.setGateMuted(self.isMicMuted)
-                try self.mic.start(.meterOnly)
+                try self.mic.start(.meterOnly, voiceProcessing: self.voiceProcessingEnabled)
             }
             self.show(.listening, self.isMicMuted ? "已静音" : "聆听中", heard: "")
         }, fail: { [weak self] message in
@@ -1329,7 +1341,7 @@ final class SessionController: ObservableObject {
                 }
             }
             if !mic.setOutput(.native(appleSpeech.append)) {
-                try mic.start(.native(appleSpeech.append))
+                try mic.start(.native(appleSpeech.append), voiceProcessing: voiceProcessingEnabled)
             }
             try appleSpeech.start()
             return
@@ -1343,7 +1355,7 @@ final class SessionController: ObservableObject {
             }
         }
         if !mic.setOutput(.pcm16 { audio in recognizer.append(pcm16: audio) }) {
-            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) })
+            try mic.start(.pcm16 { audio in recognizer.append(pcm16: audio) }, voiceProcessing: voiceProcessingEnabled)
         }
     }
 
@@ -1712,6 +1724,8 @@ final class SessionController: ObservableObject {
             "requires_manual_approval": requiresManualApproval,
             "risk_confirmation_mode": riskConfirmationPreference.rawValue,
             "auto_mute_while_acting": autoMuteWhileActing,
+            "voice_processing_enabled": voiceProcessingEnabled,
+            "voice_processing_active": mic.isVoiceProcessingActive,
             "utterances": utterances,
             "problem": problem,
             "audio_buffers": audio.buffers,

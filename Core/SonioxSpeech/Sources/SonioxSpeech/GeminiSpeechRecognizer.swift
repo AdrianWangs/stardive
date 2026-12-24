@@ -22,6 +22,37 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         }
     }
 
+    public struct ActivityDetectionConfig: Sendable, Equatable {
+        public enum StartSensitivity: String, Sendable, Equatable {
+            case low = "START_SENSITIVITY_LOW"
+            case high = "START_SENSITIVITY_HIGH"
+        }
+
+        public enum EndSensitivity: String, Sendable, Equatable {
+            case low = "END_SENSITIVITY_LOW"
+            case high = "END_SENSITIVITY_HIGH"
+        }
+
+        public var startOfSpeechSensitivity: StartSensitivity
+        public var endOfSpeechSensitivity: EndSensitivity
+        public var prefixPaddingMs: Int
+        public var silenceDurationMs: Int
+
+        public init(
+            startOfSpeechSensitivity: StartSensitivity = .low,
+            endOfSpeechSensitivity: EndSensitivity = .high,
+            prefixPaddingMs: Int = 120,
+            silenceDurationMs: Int = 500
+        ) {
+            self.startOfSpeechSensitivity = startOfSpeechSensitivity
+            self.endOfSpeechSensitivity = endOfSpeechSensitivity
+            self.prefixPaddingMs = prefixPaddingMs
+            self.silenceDurationMs = silenceDurationMs
+        }
+
+        public static let `default` = ActivityDetectionConfig()
+    }
+
     public enum Failure: LocalizedError, Equatable {
         case cannotStart, tooLong, overrun, rejected(Int, String?), invalidReply, disconnected(String?)
 
@@ -56,6 +87,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
     private let apiKey: String
     private let model: Model
     private let languageCodes: [String]
+    private let activityDetection: ActivityDetectionConfig
     private let flushDelay: Duration
     private let makeSocket: @Sendable (URLRequest) -> any SonioxSocket
     private let session: URLSession
@@ -70,12 +102,14 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
     public init(
         apiKey: String,
         model: Model,
-        languageCodes: [String] = []
+        languageCodes: [String] = [],
+        activityDetection: ActivityDetectionConfig = .default
     ) {
         self.init(
             apiKey: apiKey,
             model: model,
             languageCodes: languageCodes,
+            activityDetection: activityDetection,
             flushDelay: .milliseconds(650),
             session: URLSession(configuration: .ephemeral),
             makeSocket: { URLSessionSonioxSocket(request: $0) }
@@ -86,6 +120,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         apiKey: String,
         model: Model,
         languageCodes: [String] = [],
+        activityDetection: ActivityDetectionConfig = .default,
         flushDelay: Duration = .milliseconds(650),
         session: URLSession,
         makeSocket: @escaping @Sendable (URLRequest) -> any SonioxSocket
@@ -93,6 +128,7 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         self.apiKey = apiKey
         self.model = model
         self.languageCodes = languageCodes
+        self.activityDetection = activityDetection
         self.flushDelay = flushDelay
         self.session = session
         self.makeSocket = makeSocket
@@ -200,6 +236,15 @@ public actor GeminiSpeechRecognizer: SpeechRecognizing {
         var setup: [String: Any] = [
             "model": "models/\(model.apiModelID)",
             "inputAudioTranscription": languageCodes.isEmpty ? [:] : ["languageCodes": languageCodes],
+            "realtimeInputConfig": [
+                "automaticActivityDetection": [
+                    "disabled": false,
+                    "startOfSpeechSensitivity": activityDetection.startOfSpeechSensitivity.rawValue,
+                    "prefixPaddingMs": activityDetection.prefixPaddingMs,
+                    "endOfSpeechSensitivity": activityDetection.endOfSpeechSensitivity.rawValue,
+                    "silenceDurationMs": activityDetection.silenceDurationMs,
+                ] as [String: Any],
+            ],
         ]
         if model == .live1 {
             // Minimize assistant output cost while using inputAudioTranscription for speech-to-text.

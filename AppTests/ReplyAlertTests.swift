@@ -369,4 +369,16 @@ final class ReplyAlertTests: XCTestCase {
         XCTAssertEqual(SessionController.loadRiskConfirmationPreference(from: defaults), .manualApproval)
         XCTAssertFalse(defaults.bool(forKey: SessionController.PreferenceKey.skipActionCountdowns))
     }
+
+    func testVoiceProcessingPreferenceDefaultsOnAndPersists() {
+        let suite = "VoiceProcessingTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(SessionController.loadVoiceProcessingEnabled(from: defaults))
+        SessionController.saveVoiceProcessingEnabled(false, to: defaults)
+        XCTAssertFalse(SessionController.loadVoiceProcessingEnabled(from: defaults))
+        SessionController.saveVoiceProcessingEnabled(true, to: defaults)
+        XCTAssertTrue(SessionController.loadVoiceProcessingEnabled(from: defaults))
+    }
 }

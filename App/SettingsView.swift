@@ -122,10 +122,12 @@ struct SettingsView: View {
                     .accessibilityIdentifier("vision-policy")
                     Toggle("任务执行期间自动静音，完成后恢复收音", isOn: $session.autoMuteWhileActing)
                         .accessibilityIdentifier("auto-mute-while-acting")
+                    Toggle("硬件人声降噪与回声消除", isOn: $session.voiceProcessingEnabled)
+                        .accessibilityIdentifier("voice-processing-enabled")
                 } header: {
                     Text("交互与流畅度")
                 } footer: {
-                    Text(session.speechDuringTaskMode.footer + "\n" + visionPolicyFooter + "\n开启执行期自动静音后，AI 执行操作时会自动暂停语音识别流以防环境杂音打断并节省识别计费，完成后自动恢复；执行中也可随时在灵动岛手动切换静音。")
+                    Text(session.speechDuringTaskMode.footer + "\n" + visionPolicyFooter + "\n开启执行期自动静音后，AI 执行操作时会自动暂停语音识别流以防环境杂音打断并节省识别计费，完成后自动恢复；执行中也可随时在灵动岛手动切换静音。\n硬件人声降噪与回声消除默认开启，通过 iOS 硬件语音处理（VoiceProcessingIO）几乎零延迟过滤环境杂音与本机外放视频/播客回声（下次启动或切麦时生效）。")
                 }
 
                 Section {

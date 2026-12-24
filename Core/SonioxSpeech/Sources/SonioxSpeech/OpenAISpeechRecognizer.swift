@@ -20,11 +20,28 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
             isLive ? String(rawValue.dropFirst("live:".count)) : rawValue
         }
 
-        /// `gpt-live-transcribe` requires `turn_detection: null` (client-managed commit);
-        /// `gpt-4o*-transcribe` supports server-side VAD (`server_vad`).
+        /// `gpt-live-transcribe` requires `turn_detection: null` and must omit `noise_reduction`;
+        /// `gpt-4o*-transcribe` supports server-side VAD (`semantic_vad` / `server_vad`) and `noise_reduction`.
         var usesServerVAD: Bool {
             self == .gpt4oMiniLive || self == .gpt4oLive
         }
+    }
+
+    public enum NoiseReduction: String, Sendable, Equatable {
+        case nearField = "near_field"
+        case farField = "far_field"
+    }
+
+    public enum SemanticVADEagerness: String, Sendable, Equatable {
+        case low
+        case medium
+        case high
+        case auto
+    }
+
+    public enum TurnDetection: Sendable, Equatable {
+        case semantic(eagerness: SemanticVADEagerness = .auto)
+        case server(threshold: Double = 0.5, prefixPaddingMs: Int = 300, silenceDurationMs: Int = 500)
     }
 
     public enum Failure: LocalizedError, Equatable {
@@ -60,6 +77,8 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
     private let model: Model
     private let baseURL: URL
     private let language: String?
+    private let noiseReduction: NoiseReduction?
+    private let turnDetection: TurnDetection
     private let makeSocket: @Sendable (URLRequest) -> any SonioxSocket
     private let session: URLSession
     private var socket: (any SonioxSocket)?
@@ -72,13 +91,17 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         apiKey: String,
         model: Model,
         baseURL: URL = URL(string: "https://api.openai.com/v1")!,
-        language: String? = nil
+        language: String? = nil,
+        noiseReduction: NoiseReduction? = .nearField,
+        turnDetection: TurnDetection = .semantic(eagerness: .auto)
     ) {
         self.init(
             apiKey: apiKey,
             model: model,
             baseURL: baseURL,
             language: language,
+            noiseReduction: noiseReduction,
+            turnDetection: turnDetection,
             session: URLSession(configuration: .ephemeral),
             makeSocket: { URLSessionSonioxSocket(request: $0) }
         )
@@ -89,6 +112,8 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         model: Model,
         baseURL: URL = URL(string: "https://api.openai.com/v1")!,
         language: String? = nil,
+        noiseReduction: NoiseReduction? = .nearField,
+        turnDetection: TurnDetection = .semantic(eagerness: .auto),
         session: URLSession,
         makeSocket: @escaping @Sendable (URLRequest) -> any SonioxSocket
     ) {
@@ -96,6 +121,8 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
         self.model = model
         self.baseURL = baseURL
         self.language = language
+        self.noiseReduction = noiseReduction
+        self.turnDetection = turnDetection
         self.session = session
         self.makeSocket = makeSocket
         (events, output) = AsyncStream.makeStream()
@@ -215,13 +242,25 @@ public actor OpenAISpeechRecognizer: SpeechRecognizing {
             "transcription": transcription,
         ]
         if model.usesServerVAD {
-            inputConfig["turn_detection"] = [
-                "type": "server_vad",
-                "threshold": 0.5,
-                "prefix_padding_ms": 300,
-                "silence_duration_ms": 500,
-            ]
+            if let noiseReduction {
+                inputConfig["noise_reduction"] = ["type": noiseReduction.rawValue]
+            }
+            switch turnDetection {
+            case .semantic(let eagerness):
+                inputConfig["turn_detection"] = [
+                    "type": "semantic_vad",
+                    "eagerness": eagerness.rawValue,
+                ]
+            case .server(let threshold, let prefixPaddingMs, let silenceDurationMs):
+                inputConfig["turn_detection"] = [
+                    "type": "server_vad",
+                    "threshold": threshold,
+                    "prefix_padding_ms": prefixPaddingMs,
+                    "silence_duration_ms": silenceDurationMs,
+                ]
+            }
         } else {
+            // OpenAI requires `turn_detection: null` and omitting `noise_reduction` for `gpt-live-transcribe`.
             inputConfig["turn_detection"] = NSNull()
         }
         let payload: [String: Any] = [

@@ -72,7 +72,7 @@ final class OpenAISpeechRecognizerTests: XCTestCase {
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer sk-openai-test")
         XCTAssertEqual(req.value(forHTTPHeaderField: "OpenAI-Beta"), "realtime=v1")
 
-        // Verify session.update was sent with server_vad and 24 kHz PCM16
+        // Verify session.update was sent with near_field noise_reduction, semantic_vad, and 24 kHz PCM16
         guard case .text(let updateText)? = socket.sent.first else {
             return XCTFail("Expected session.update message")
         }
@@ -80,6 +80,13 @@ final class OpenAISpeechRecognizerTests: XCTestCase {
         XCTAssertEqual(update["type"] as? String, "session.update")
         let sessionObj = try XCTUnwrap(update["session"] as? [String: Any])
         XCTAssertEqual(sessionObj["type"] as? String, "transcription")
+        let audioObj = try XCTUnwrap(sessionObj["audio"] as? [String: Any])
+        let inputObj = try XCTUnwrap(audioObj["input"] as? [String: Any])
+        let noiseReduction = try XCTUnwrap(inputObj["noise_reduction"] as? [String: Any])
+        XCTAssertEqual(noiseReduction["type"] as? String, "near_field")
+        let turnDetection = try XCTUnwrap(inputObj["turn_detection"] as? [String: Any])
+        XCTAssertEqual(turnDetection["type"] as? String, "semantic_vad")
+        XCTAssertEqual(turnDetection["eagerness"] as? String, "auto")
 
         let collected = Task { () -> [SpeechEvent] in
             var out: [SpeechEvent] = []
@@ -98,6 +105,41 @@ final class OpenAISpeechRecognizerTests: XCTestCase {
         await recognizer.stop()
 
         XCTAssertEqual(events, [.partial("打开"), .partial("打开微信"), .utterance("打开微信")])
+    }
+
+    func testGptLiveTranscribeOmitsNoiseReductionAndSetsNullTurnDetection() async throws {
+        let recognizer = OpenAISpeechRecognizer(
+            apiKey: "sk-openai-test",
+            model: .gptLiveTranscribe
+        )
+        let updateText = try await recognizer.sessionUpdateJSON()
+        let update = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(updateText.utf8)) as? [String: Any])
+        let sessionObj = try XCTUnwrap(update["session"] as? [String: Any])
+        let audioObj = try XCTUnwrap(sessionObj["audio"] as? [String: Any])
+        let inputObj = try XCTUnwrap(audioObj["input"] as? [String: Any])
+        XCTAssertNil(inputObj["noise_reduction"])
+        XCTAssertTrue(inputObj["turn_detection"] is NSNull)
+    }
+
+    func testOpenAICustomFarFieldAndServerVADConfiguration() async throws {
+        let recognizer = OpenAISpeechRecognizer(
+            apiKey: "sk-openai-test",
+            model: .gpt4oLive,
+            noiseReduction: .farField,
+            turnDetection: .server(threshold: 0.65, prefixPaddingMs: 200, silenceDurationMs: 400)
+        )
+        let updateText = try await recognizer.sessionUpdateJSON()
+        let update = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(updateText.utf8)) as? [String: Any])
+        let sessionObj = try XCTUnwrap(update["session"] as? [String: Any])
+        let audioObj = try XCTUnwrap(sessionObj["audio"] as? [String: Any])
+        let inputObj = try XCTUnwrap(audioObj["input"] as? [String: Any])
+        let noiseReduction = try XCTUnwrap(inputObj["noise_reduction"] as? [String: Any])
+        XCTAssertEqual(noiseReduction["type"] as? String, "far_field")
+        let turnDetection = try XCTUnwrap(inputObj["turn_detection"] as? [String: Any])
+        XCTAssertEqual(turnDetection["type"] as? String, "server_vad")
+        XCTAssertEqual(turnDetection["threshold"] as? Double, 0.65)
+        XCTAssertEqual(turnDetection["prefix_padding_ms"] as? Int, 200)
+        XCTAssertEqual(turnDetection["silence_duration_ms"] as? Int, 400)
     }
 
     func testMultipartTranscriptionRequestContainsModelAndWavFile() async throws {
