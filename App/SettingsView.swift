@@ -1,3 +1,4 @@
+import ActionModels
 import AgentLoop
 import SwiftUI
 import UIKit
@@ -6,7 +7,10 @@ import UserNotifications
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: SessionController
+    @AppStorage("stardive.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @State private var showingCountdownWarning = false
+    @State private var showingActionsPicker = false
+    @State private var showingPlannerPicker = false
     @State private var memoryClearedFeedback = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
 
@@ -21,21 +25,60 @@ struct SettingsView: View {
                 } header: {
                     Text("官方账号与 API 密钥")
                 } footer: {
-                    Label("登录令牌与 API 密钥均安全保存在本机钥匙串中。", systemImage: "lock.fill")
+                    Label("令牌与密钥仅保存在本机钥匙串，不经过任何中转服务器。", systemImage: "lock.fill")
                 }
 
                 Section {
-                    Toggle("启用双模型分工（大脑规划 + 小脑执行）", isOn: $session.dualModelEnabled)
-                        .accessibilityIdentifier("dual-model-enabled")
-                    ModelPickers()
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
+                    Toggle(isOn: $session.dualModelEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("双模型分工")
+                            Text("强推理规划大脑 + 极速执行小脑")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("dual-model-enabled")
+
+                    if session.dualModelEnabled {
+                        Button {
+                            showingPlannerPicker = true
+                        } label: {
+                            modelRowLabel(
+                                title: "规划大脑",
+                                icon: "brain",
+                                value: choiceTitle(session.plannerChoice),
+                                effort: session.actionCatalog.effortPickerState(for: session.plannerChoice, namespace: "planner").compactSummary
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings-planner-model")
+                    }
+
+                    Button {
+                        showingActionsPicker = true
+                    } label: {
+                        modelRowLabel(
+                            title: session.dualModelEnabled ? "日常执行" : "操作模型",
+                            icon: session.dualModelEnabled ? "bolt.fill" : "cpu",
+                            value: choiceTitle(session.actionChoice),
+                            effort: session.actionCatalog.effortPickerState(for: session.actionChoice).compactSummary
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-action-model")
+
+                    Picker(selection: $session.voiceChoice) {
+                        VoiceChoiceMenuOptions()
+                    } label: {
+                        Label("语音输入", systemImage: "waveform")
+                    }
+                    .accessibilityIdentifier("settings-voice-model")
                 } header: {
                     Text("模型配置")
                 } footer: {
                     Text(session.dualModelEnabled
-                         ? "已开启双模型分工：复杂多步首轮规划、卡死救场、脚本异常接管与跨页汇总自动走「规划大脑（Planner）」，常规点击/翻页/打字由「日常执行（Fast Actor）」极速接力；两者拥有独立的模型与推理深度配置。"
-                         : "默认使用单一操作模型；开启上方开关后可分别指定强推理规划模型与极速执行模型。")
+                         ? "复杂规划、卡死救场与汇总自动走「规划大脑」，常规点击和打字由「日常执行」快速接力。"
+                         : "点击行可切换服务商、具体模型与推理深度；语音输入与操作模型相互独立。")
                 }
 
                 Section {
@@ -43,58 +86,59 @@ struct SettingsView: View {
                         UserContextEditorView()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "person.text.rectangle.fill")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.blue, in: .rect(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 3) {
+                            settingsIcon("person.text.rectangle.fill", color: .blue)
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text("我的上下文与偏好")
+                                    .lineLimit(1)
                                 Text(userContextSubtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             if !session.userContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Label("已配置", systemImage: "checkmark.circle.fill")
-                                    .font(.subheadline)
+                                Text("已配置")
+                                    .font(.caption.weight(.semibold))
                                     .foregroundStyle(.green)
+                                    .fixedSize()
                             } else {
-                                Text("填写").foregroundStyle(.tint)
+                                Text("填写")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tint)
+                                    .fixedSize()
                             }
                         }
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 2)
                     }
                     .accessibilityIdentifier("user-context")
+
                     NavigationLink {
                         SkillsView(store: session.skillStore)
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.purple, in: .rect(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 3) {
+                            settingsIcon("wand.and.stars", color: .purple)
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text("技能库")
-                                Text("管理已保存的本地快捷技能（只读查看 / 开关 / 删除）")
+                                    .lineLimit(1)
+                                Text("查看、启停或删除本地快捷技能")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             Text("\(session.skillStore.skills.count) 个")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .fixedSize()
                         }
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 2)
                     }
                     .accessibilityIdentifier("saved-skills")
                 } header: {
-                    Text("AI 个人上下文与技能")
+                    Text("个人上下文与技能")
                 } footer: {
-                    Text("填写常用地址、饮食口味、预算、常用 App 或固定操作规则，每次决策都会提供给 AI；高频流程也可沉淀至技能库零延迟本地复现。")
+                    Text("保存常用地址、口味、预算与个人规则，每次任务自动生效；高频流程可沉淀为技能零延迟复现。")
                 }
 
                 Section {
@@ -104,30 +148,49 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("speech-during-task-mode")
+
                     if session.speechDuringTaskMode == .interruptAlways {
                         Toggle("说话中途提前启动", isOn: $session.earlyStartWhileSpeaking)
                             .accessibilityIdentifier("early-start-while-speaking")
                     }
+
                     Picker("单次步骤上限", selection: $session.stepLimit) {
                         ForEach(SessionController.StepLimitOption.allCases) { option in
                             Text(option.title).tag(option)
                         }
                     }
                     .accessibilityIdentifier("step-limit")
+
                     Picker("屏幕感知模式", selection: $session.visionPolicy) {
-                        Text("智能按需看图（极速推荐）").tag(VisionPolicy.onDemand)
-                        Text("始终发送截图（最稳）").tag(VisionPolicy.always)
-                        Text("纯控件树（最省最快）").tag(VisionPolicy.textOnly)
+                        Text("智能按需看图（推荐）").tag(VisionPolicy.onDemand)
+                        Text("始终发送截图").tag(VisionPolicy.always)
+                        Text("纯控件树（极速省流）").tag(VisionPolicy.textOnly)
                     }
                     .accessibilityIdentifier("vision-policy")
-                    Toggle("任务执行期间自动静音，完成后恢复收音", isOn: $session.autoMuteWhileActing)
-                        .accessibilityIdentifier("auto-mute-while-acting")
-                    Toggle("硬件人声降噪与回声消除", isOn: $session.voiceProcessingEnabled)
-                        .accessibilityIdentifier("voice-processing-enabled")
+
+                    Toggle(isOn: $session.autoMuteWhileActing) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("执行期自动静音")
+                            Text("干活时暂停收音，完成后自动恢复")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("auto-mute-while-acting")
+
+                    Toggle(isOn: $session.voiceProcessingEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("硬件降噪与回声消除")
+                            Text("过滤环境杂音与本机外放声（切麦生效）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("voice-processing-enabled")
                 } header: {
                     Text("交互与流畅度")
                 } footer: {
-                    Text(session.speechDuringTaskMode.footer + "\n" + visionPolicyFooter + "\n开启执行期自动静音后，AI 执行操作时会自动暂停语音识别流以防环境杂音打断并节省识别计费，完成后自动恢复；执行中也可随时在灵动岛手动切换静音。\n硬件人声降噪与回声消除默认开启，通过 iOS 硬件语音处理（VoiceProcessingIO）几乎零延迟过滤环境杂音与本机外放视频/播客回声（下次启动或切麦时生效）。")
+                    Text(visionPolicyFooter)
                 }
 
                 Section {
@@ -137,12 +200,14 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("reply-alert-mode")
-                    Picker("语音播报 AI 回复（TTS）", selection: $session.ttsMode) {
+
+                    Picker("语音播报（TTS）", selection: $session.ttsMode) {
                         ForEach(TTSMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
                     .accessibilityIdentifier("tts-mode")
+
                     if session.ttsMode != .off {
                         Picker("播报语速", selection: $session.ttsRatePreset) {
                             ForEach(TTSRatePreset.allCases) { preset in
@@ -151,6 +216,7 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("tts-rate")
                     }
+
                     if session.replyAlertMode.postsNotificationBanner, notificationStatus == .denied {
                         HStack(spacing: 8) {
                             Image(systemName: "bell.slash.fill")
@@ -162,13 +228,14 @@ struct SettingsView: View {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 Link("去开启", destination: url)
                                     .font(.caption.weight(.semibold))
+                                    .fixedSize()
                             }
                         }
                     }
                 } header: {
-                    Text("AI 回复展示与语音播报")
+                    Text("回复提醒与语音播报")
                 } footer: {
-                    Text(session.replyAlertMode.footer + "\n" + session.ttsMode.footer)
+                    Text(session.ttsMode == .off ? session.replyAlertMode.footer : session.ttsMode.footer)
                 }
                 .task {
                     notificationStatus = await ReplyNotifier.shared.authorizationStatus()
@@ -187,30 +254,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button {
-                        Task {
-                            await session.clearMemory()
-                            memoryClearedFeedback = true
-                        }
-                    } label: {
-                        HStack {
-                            Label("清空会话记忆", systemImage: "trash")
-                                .foregroundStyle(.red)
-                            Spacer()
-                            if memoryClearedFeedback {
-                                Label("已清空", systemImage: "checkmark.circle.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.green)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("clear-session-memory")
-                } footer: {
-                    Text("后台模型会自动保留更长的多轮操作上下文，并在过长时自动压缩历史摘要；说“清除记忆”或点上方按钮可随时重置。")
-                }
-
-                Section {
-                    Picker("高风险操作确认方式", selection: Binding(
+                    Picker("高风险确认方式", selection: Binding(
                         get: { session.riskConfirmationPreference },
                         set: { next in
                             if next == .skip {
@@ -237,32 +281,58 @@ struct SettingsView: View {
                             session.riskConfirmationPreference = .skip
                         }
                     } message: {
-                        Text("开启后，Siri Auto 将立即执行最终支付、提交订单、发送消息、发帖或删除等不可逆操作，不会暂停等待审批或倒计时。此选项会保持开启，直到你手动改回。")
+                        Text("开启后，Siri Auto 将立即执行最终支付、提交订单、发送消息、发帖或删除等不可逆操作，不会暂停审批或倒计时。")
                     }
+
+                    Button {
+                        Task {
+                            await session.clearMemory()
+                            memoryClearedFeedback = true
+                        }
+                    } label: {
+                        HStack {
+                            Label("清空会话记忆", systemImage: "trash")
+                                .foregroundStyle(.red)
+                            Spacer()
+                            if memoryClearedFeedback {
+                                Label("已清空", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("clear-session-memory")
                 } header: {
-                    Text("安全设置")
+                    Text("安全与记忆")
                 } footer: {
                     Text(session.riskConfirmationPreference.footer)
                 }
 
                 Section {
-                    Toggle("语音操控时屏幕常亮", isOn: $session.keepScreenAwake)
+                    Picker("外观主题", selection: $appearanceRaw) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
+                    }
+                    .accessibilityIdentifier("app-appearance")
+
+                    Toggle("语音会话期间保持屏幕常亮", isOn: $session.keepScreenAwake)
                         .accessibilityIdentifier("keep-screen-awake")
                 } header: {
-                    Text("屏幕显示")
+                    Text("外观与显示")
                 } footer: {
-                    Text("开启后，在 Siri Auto 前台进行语音会话期间将保持屏幕常亮，停止会话后自动恢复。切换到其他 App 后，系统会遵循该 App 或系统“自动锁定”设置。")
+                    Text("在 Siri Auto 前台语音会话期间保持不息屏，停止后自动恢复系统设定。")
                 }
 
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Label("系统设置 → 操作按钮 → 快捷指令 → Siri Auto", systemImage: "button.vertical.left.press")
                             .font(.subheadline.weight(.medium))
-                        Text("• 「启动 / 停止 Siri Auto 语音控制」：侧边键一键开关语音操控\n• 「向 Siri Auto 发送文字指令」：在任意 App 按下直接弹出系统文字框，输入后后台自动执行（免开麦、免切回主 App）\n• 「静音 / 恢复 Siri Auto 麦克风」：快速切换安静干活模式")
+                        Text("支持一键绑定「启动/停止语音控制」「弹出系统文字框发指令」和「静音/恢复麦克风」。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 } header: {
                     Text("侧边操作按钮（Action Button）")
                 }
@@ -272,32 +342,93 @@ struct SettingsView: View {
                         .accessibilityIdentifier("recent-taps")
                 }
             }
-        .navigationTitle("设置")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("完成", systemImage: "checkmark") { dismiss() }
-                    .accessibilityIdentifier("settings-done")
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", systemImage: "checkmark") { dismiss() }
+                        .accessibilityIdentifier("settings-done")
+                }
+            }
+            .sheet(isPresented: $showingActionsPicker) {
+                ActionModelPicker(
+                    catalog: session.actionCatalog,
+                    selection: $session.actionChoice,
+                    title: session.dualModelEnabled ? "日常执行（Fast Actor）" : "操作模型",
+                    namespace: ""
+                )
+            }
+            .sheet(isPresented: $showingPlannerPicker) {
+                ActionModelPicker(
+                    catalog: session.actionCatalog,
+                    selection: $session.plannerChoice,
+                    title: "规划大脑（Planner）",
+                    namespace: "planner"
+                )
             }
         }
+    }
+
+    private func modelRowLabel(title: String, icon: String, value: String, effort: String?) -> some View {
+        HStack(spacing: 10) {
+            Label(title, systemImage: icon)
+                .foregroundStyle(.primary)
+                .fixedSize()
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let effort {
+                    Text(effort)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func choiceTitle(_ choice: ActionChoice) -> String {
+        switch choice {
+        case .automatic: "自动"
+        case .model(let id): session.actionCatalog.model(id).name
+        case .openAI(let id): "OpenAI · \(OpenAIActionPreset(rawValue: id)?.title ?? id)"
+        case .chatGPT(let id):
+            "ChatGPT · \(session.actionCatalog.chatGPTModel(id)?.name ?? OpenAIActionPreset(rawValue: id)?.title ?? id)"
+        case .gemini(let id): "Gemini · \(GeminiActionPreset(rawValue: id)?.title ?? id)"
         }
     }
 
     private var visionPolicyFooter: String {
         switch session.visionPolicy {
         case .onDemand:
-            "智能按需看图：控件树完整时仅发纯文本给 AI（提速 30%~60% 且大幅省费）；遇到 H5 网页、无标签图标或点空时自动补发截图。"
+            "智能按需看图：常规页面仅传精简控件树（更快更省），遇到 H5、无标签图标或点空时自动补发截图。"
         case .always:
-            "始终发送截图：每一步都附带画面截图，适合视觉/图片密集场景。"
+            "始终发送截图：每步均附带截图，适合图片密集型页面。"
         case .textOnly:
-            "纯控件树：仅在页面无控件时才发图，速度最快、消耗最低。"
+            "纯控件树：仅在页面无控件时才发图，延迟最低。"
         }
     }
 
     private var userContextSubtitle: String {
         let trimmed = session.userContext.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "地址、口味忌口、预算与点单习惯（选填）" }
+        if trimmed.isEmpty { return "地址、口味忌口、预算与点单习惯" }
         return trimmed.replacingOccurrences(of: "\n", with: " · ")
     }
+}
+
+private func settingsIcon(_ systemName: String, color: Color) -> some View {
+    Image(systemName: systemName)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.white)
+        .frame(width: 30, height: 30)
+        .background(color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 }
 
 private struct UserContextEditorView: View {
@@ -325,10 +456,10 @@ private struct UserContextEditorView: View {
             } header: {
                 Text("背景信息与操作偏好")
             } footer: {
-                Text("仅保存在你的 iPhone 本机，每次执行任务时会作为“User profile & preferences”注入给 AI。请勿在此填写银行卡密码或支付密码。")
+                Text("仅保存在本机，每次执行任务时自动提供给 AI。请勿填写银行卡密码或支付密码。")
             }
 
-            Section("一键填入常用模板（可再自行修改）") {
+            Section("一键填入常用模板") {
                 Button {
                     applyTemplate(Self.deliveryTemplate)
                 } label: {
@@ -347,6 +478,7 @@ private struct UserContextEditorView: View {
             }
         }
         .navigationTitle("我的上下文与偏好")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func applyTemplate(_ template: String) {
@@ -366,14 +498,15 @@ private struct RecentTapsView: View {
     var body: some View {
         List {
             if taps.isEmpty {
-                Text("暂无最近点击记录").foregroundStyle(.secondary)
+                ContentUnavailableView("暂无点击记录", systemImage: "hand.tap")
             } else {
                 Section {
                     ForEach(taps.indices, id: \.self) { index in
-                        Text(taps[index]).monospacedDigit()
+                        Text(taps[index])
+                            .font(.footnote.monospacedDigit())
                     }
                 } footer: {
-                    Text("按时间倒序排列。每条记录显示点击目标、屏幕坐标以及决策所用画面的延迟。最多在内存中保留 20 条，退出应用后自动清空。")
+                    Text("按时间倒序保留最近 20 条点击目标、坐标与画面延迟，退出后自动清空。")
                 }
                 Button("清空点击记录", role: .destructive) {
                     session.clearTaps()
@@ -382,6 +515,7 @@ private struct RecentTapsView: View {
             }
         }
         .navigationTitle("最近点击记录")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { taps = session.recentTaps }
     }
 }
@@ -394,28 +528,29 @@ private struct ChatGPTRow: View {
             ChatGPTAccountView(authSession: $authSession)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "person.badge.key.fill")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.green, in: .rect(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
+                settingsIcon("person.badge.key.fill", color: .green)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("ChatGPT 官方订阅")
+                        .lineLimit(1)
                     Text(authSession?.email ?? "使用 Plus / Pro 订阅额度直连")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 if authSession != nil {
-                    Label("已登录", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline)
+                    Text("已登录")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.green)
+                        .fixedSize()
                 } else {
-                    Text("登录").foregroundStyle(.tint)
+                    Text("登录")
+                        .font(.subheadline)
+                        .foregroundStyle(.tint)
+                        .fixedSize()
                 }
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, 2)
         }
         .accessibilityIdentifier("provider-chatgpt")
         .onAppear { authSession = ChatGPTAuth.loadSession() }
@@ -464,7 +599,7 @@ private struct ChatGPTAccountView: View {
             } header: {
                 Text("Sign in with ChatGPT")
             } footer: {
-                Text("通过 OpenAI 官方 OAuth 2.0 + PKCE 登录（auth.openai.com），可使用 ChatGPT Plus / Pro 订阅共享额度直连官方 Responses API，App 不会获取你的密码或聊天记录。")
+                Text("通过 OpenAI 官方 OAuth 2.0 + PKCE 登录，可使用 ChatGPT Plus / Pro 订阅共享额度直连 Responses API。")
             }
 
             if authSession != nil {
@@ -493,6 +628,7 @@ private struct ChatGPTAccountView: View {
             }
         }
         .navigationTitle("ChatGPT 官方订阅")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: testing) {
             guard testing else { return }
             let result = await ChatGPTAuth.shared.testConnection()
@@ -567,8 +703,8 @@ private struct ProviderRow: View {
     private var subtitle: String {
         switch provider {
         case .openRouter: "聚合 270+ 视觉与语音模型"
-        case .openAI: "GPT 官方直连操作与语音（api.openai.com）"
-        case .gemini: "Ultra 每月赠金 / AI Studio 免费 Key（含 Live 语音）"
+        case .openAI: "GPT 官方操作与实时语音"
+        case .gemini: "AI Studio 免费 Key / Ultra 赠金"
         case .soniox: "可选，超低延迟实时语音转写"
         }
     }
@@ -578,27 +714,29 @@ private struct ProviderRow: View {
             KeyEditor(provider: provider, saved: $saved)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: iconName)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(iconColor, in: .rect(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
+                settingsIcon(iconName, color: iconColor)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(provider.rawValue)
+                        .lineLimit(1)
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 if saved {
-                    Label("已保存", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline)
+                    Text("已保存")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.green)
+                        .fixedSize()
                 } else {
-                    Text("添加").foregroundStyle(.tint)
+                    Text("添加")
+                        .font(.subheadline)
+                        .foregroundStyle(.tint)
+                        .fixedSize()
                 }
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, 2)
         }
         .accessibilityIdentifier("provider-\(provider.account.rawValue)")
         .onAppear { saved = SecretStore.get(provider.account) != nil }
@@ -625,9 +763,9 @@ private struct KeyEditor: View {
         case .openRouter:
             return "OpenRouter 负责驱动手机操作模型，也可用于语音转写。"
         case .openAI:
-            return "使用 OpenAI 官方 API 密钥直连 api.openai.com，支持 GPT 视觉操作（Responses API）、实时语音与停顿转写，无中转延迟。"
+            return "使用 OpenAI 官方 API 密钥直连 api.openai.com，支持 GPT 视觉操作（Responses API）与实时语音。"
         case .gemini:
-            return "使用 Google AI Studio 官方 API 密钥直连 Gemini 视觉操作与 Gemini Live 实时语音。Google AI Ultra 会员可在 AI Studio 左侧领取每月 $40/$100 赠金免费抵扣。"
+            return "使用 Google AI Studio 官方 API 密钥直连 Gemini 视觉操作与 Gemini Live 实时语音（Ultra 会员可领每月赠金）。"
         case .soniox:
             return "Soniox 可在你说话的同时实时转写；未配置时，“自动”模式会使用 Apple 语音识别。"
         }
@@ -666,11 +804,7 @@ private struct KeyEditor: View {
             } header: {
                 Text("API 密钥")
             } footer: {
-                if replacing {
-                    Text("在保存新密钥前，原密钥会继续生效。")
-                } else {
-                    Text(providerFooter)
-                }
+                Text(replacing ? "在保存新密钥前，原密钥会继续生效。" : providerFooter)
             }
 
             if provider == .openAI {
@@ -693,7 +827,7 @@ private struct KeyEditor: View {
                 } header: {
                     Text("接口地址（选填）")
                 } footer: {
-                    Text("留空即直连 OpenAI 官方接口（https://api.openai.com/v1）；也可填入兼容 OpenAI 的企业网关或自建转发地址。")
+                    Text("留空即直连 OpenAI 官方接口；也可填入兼容 OpenAI 的网关地址。")
                 }
             }
 
@@ -716,7 +850,7 @@ private struct KeyEditor: View {
                         .font(.subheadline)
                 }
             } footer: {
-                Text("仅向 \(provider.rawValue) 验证密钥是否有效，不会发送任何音频或截图。")
+                Text("仅向 \(provider.rawValue) 验证密钥是否有效，不会发送音频或截图。")
             }
 
             Section {
@@ -731,6 +865,7 @@ private struct KeyEditor: View {
         }
         .disabled(testing)
         .navigationTitle(provider.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: testing) {
             guard testing else { return }
             guard let key = editing ? input : SecretStore.get(provider.account) else {

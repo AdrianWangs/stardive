@@ -1,5 +1,6 @@
 import AgentLoop
 import SwiftUI
+import UIKit
 
 /// Saved skills management view.
 ///
@@ -35,7 +36,7 @@ struct SkillsView: View {
                 ContentUnavailableView(
                     "暂无已保存技能",
                     systemImage: "wand.and.stars",
-                    description: Text("完成一次多步任务或脚本流程后，可在主界面记录卡片一键点「存为技能」，或让 AI 自动沉淀为本地快捷技能。下次说出触发词即可零延迟本地运行。")
+                    description: Text("完成一次多步任务或脚本流程后，可在主界面记录卡片一键点「存为技能」，或让 AI 自动沉淀。下次说出触发词即可零延迟本地运行。")
                 )
             } else {
                 List {
@@ -57,7 +58,7 @@ struct SkillsView: View {
                             }
                         }
                     } footer: {
-                        Text("开启技能后，说出或输入对应触发词会优先通过本地脚本引擎零延迟执行；如界面变动导致执行中断，会自动平滑切换回 AI 接管。点击条目可查看只读步骤详情，左滑可删除。")
+                        Text("说出或输入触发词即可零延迟本地运行；若界面变化中断会自动交回 AI 接管。点击条目可查看只读详情，左滑可删除。")
                     }
                 }
             }
@@ -72,15 +73,25 @@ private struct SkillRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+            Image(systemName: "wand.and.stars")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(skill.isEnabled ? Color.accentColor : Color.secondary)
+                .frame(width: 32, height: 32)
+                .background(
+                    (skill.isEnabled ? Color.accentColor : Color.secondary).opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+
+            VStack(alignment: .leading, spacing: 3) {
                 Text(skill.name)
-                    .font(.headline)
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(skill.isEnabled ? .primary : .secondary)
-                Text("触发词：\(skill.triggerPhrases.joined(separator: " / "))")
+                    .lineLimit(1)
+                Text(skill.triggerPhrases.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("已运行 \(skill.runCount) 次")
                     if let lastRun = skill.lastRunAt {
                         Text("·")
@@ -90,7 +101,9 @@ private struct SkillRow: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             }
+
             Spacer(minLength: 8)
+
             Toggle(
                 "启用\(skill.name)",
                 isOn: Binding(
@@ -100,7 +113,7 @@ private struct SkillRow: View {
             )
             .labelsHidden()
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
@@ -111,6 +124,7 @@ private struct SkillDetailView: View {
     @ObservedObject var store: SkillStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
+    @State private var copiedDSL = false
 
     private var skill: SavedSkill? {
         store.skill(id: skillID)
@@ -164,20 +178,23 @@ private struct SkillDetailView: View {
 
                     Section("执行步骤预览（只读）") {
                         ForEach(Array(steps.enumerated()), id: \.offset) { index, line in
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("\(index + 1).")
-                                    .font(.caption.monospacedDigit())
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("\(index + 1)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 22, alignment: .trailing)
+                                    .frame(width: 20, height: 20)
+                                    .background(Color(.tertiarySystemFill), in: Circle())
                                 Text(line)
                                     .font(.subheadline)
                                     .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            .padding(.vertical, 2)
                         }
                     }
 
                     Section {
-                        ScrollView(.horizontal, showsIndicators: true) {
+                        ScrollView(.horizontal, showsIndicators: false) {
                             Text(skill.dslScript)
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
@@ -185,10 +202,17 @@ private struct SkillDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 4)
                         }
+                        Button {
+                            UIPasteboard.general.string = skill.dslScript
+                            copiedDSL = true
+                        } label: {
+                            Label(copiedDSL ? "已复制脚本内容" : "复制脚本内容", systemImage: copiedDSL ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline)
+                        }
                     } header: {
                         Text("Mini-DSL 原始预览（只读）")
                     } footer: {
-                        Text("技能由 AI 自动沉淀生成，仅支持查看、启用/停用或删除，不支持手工编辑脚本。")
+                        Text("技能由 AI 自动沉淀生成，仅支持查看、启用/停用或删除，不支持手工编辑。")
                     }
 
                     Section {
@@ -199,6 +223,7 @@ private struct SkillDetailView: View {
                     }
                 }
                 .navigationTitle(skill.name)
+                .navigationBarTitleDisplayMode(.inline)
                 .alert("删除技能「\(skill.name)」？", isPresented: $confirmingDelete) {
                     Button("删除", role: .destructive) {
                         store.delete(skill.id)

@@ -246,16 +246,30 @@ struct ActionModelPicker: View {
             ActionPreset(rawValue: $0.id) == nil && !catalog.favorites.contains($0.id)
         }
         if searching {
+            let matchingChatGPT: [ChatGPTModel] = {
+                let live = catalog.chatGPTModels
+                let source = live.isEmpty
+                    ? [OpenAIActionPreset.gpt6Luna, .gpt61Terra, .gpt62Sol, .gpt63Astra].map {
+                        ChatGPTModel(id: $0.rawValue, name: $0.title)
+                    }
+                    : live
+                return source.filter {
+                    "\($0.id) \($0.name) chatgpt openai plus pro".localizedCaseInsensitiveContains(query)
+                }
+            }()
             let matchingOpenAI = OpenAIActionPreset.allCases.filter {
-                "\($0.rawValue) \($0.title) openai chatgpt".localizedCaseInsensitiveContains(query)
+                "\($0.rawValue) \($0.title) openai gpt".localizedCaseInsensitiveContains(query)
             }
             let matchingGemini = GeminiActionPreset.allCases.filter {
                 "\($0.rawValue) \($0.title) google gemini ultra".localizedCaseInsensitiveContains(query)
             }
             let results = (favorites + recommended + other).filter { $0.matches(query) }
-            if results.isEmpty && matchingOpenAI.isEmpty && matchingGemini.isEmpty && !catalog.loading {
+            if results.isEmpty && matchingChatGPT.isEmpty && matchingOpenAI.isEmpty && matchingGemini.isEmpty && !catalog.loading {
                 ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
             } else {
+                if !matchingChatGPT.isEmpty {
+                    chatGPTSearchSection(models: matchingChatGPT)
+                }
                 if !matchingGemini.isEmpty {
                     geminiDirectSection(presets: matchingGemini)
                 }
@@ -282,6 +296,45 @@ struct ActionModelPicker: View {
         }
     }
 
+    @ViewBuilder private func chatGPTSearchSection(models: [ChatGPTModel]) -> some View {
+        Section {
+            ForEach(models) { item in
+                let choice = ActionChoice.chatGPT(item.id)
+                let selected = selectedChoice == choice
+                Button { choose(choice) } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.name).font(.body.weight(.medium))
+                            HStack(spacing: 6) {
+                                Text(item.id)
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text("订阅额度")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if selected { checkmark }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chatgpt-\(item.id)")
+            }
+        } header: {
+            HStack {
+                Text("ChatGPT 官方订阅直连（Plus / Pro）")
+                Spacer()
+                Text("\(models.count)").monospacedDigit()
+            }
+        }
+    }
+
     @ViewBuilder private var chatGPTDirectSection: some View {
         let liveModels = catalog.chatGPTModels
         let fallbackPresets: [OpenAIActionPreset] = [.gpt6Luna, .gpt61Terra, .gpt62Sol, .gpt63Astra]
@@ -292,13 +345,22 @@ struct ActionModelPicker: View {
                     let choice = ActionChoice.chatGPT(item.id)
                     let selected = selectedChoice == choice
                     Button { choose(choice) } label: {
-                        HStack {
+                        HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.name).font(.body.weight(.medium))
-                                Text("\(item.id)  ·  消耗 ChatGPT 订阅额度")
-                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text(item.id)
+                                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Text("订阅额度")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(.green.opacity(0.14), in: Capsule())
+                                }
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             if selected { checkmark }
                         }
                         .frame(minHeight: 44)
@@ -312,13 +374,22 @@ struct ActionModelPicker: View {
                     let choice = ActionChoice.chatGPT(preset.rawValue)
                     let selected = selectedChoice == choice
                     Button { choose(choice) } label: {
-                        HStack {
+                        HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(preset.title).font(.body.weight(.medium))
-                                Text("\(preset.rawValue)  ·  消耗 ChatGPT 订阅额度")
-                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text(preset.rawValue)
+                                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Text("订阅额度")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(.green.opacity(0.14), in: Capsule())
+                                }
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             if selected { checkmark }
                         }
                         .frame(minHeight: 44)

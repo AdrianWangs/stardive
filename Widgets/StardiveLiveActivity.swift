@@ -14,58 +14,47 @@ struct StardiveLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: StardiveActivityAttributes.self) { context in
             ExpandedCard(state: context.state)
-                .padding(16)
-                .activityBackgroundTint(.black.opacity(0.85))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .activityBackgroundTint(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     PhaseIcon(state: context.state)
-                        .font(.title2)
-                        .padding(.leading, 6)
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     Text(context.state.label)
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    SessionButton(state: context.state)
+                    IslandTrailingControls(state: context.state)
+                        .padding(.trailing, 2)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if context.state.isReply, !context.state.heard.isEmpty {
-                        VStack(alignment: .leading, spacing: 3) {
-                            if context.state.label != "AI 回复" {
-                                Label("AI 回复", systemImage: "sparkles")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.mint)
-                            }
-                            Text(context.state.heard)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(5)
-                                .minimumScaleFactor(0.9)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 6)
-                    } else {
-                        Text(context.state.heard.isEmpty ? "请说出你想做的事。" : context.state.heard)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 6)
-                    }
+                    IslandBottomContent(state: context.state)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 2)
                 }
             } compactLeading: {
                 PhaseIcon(state: context.state)
-            } compactTrailing: {
-                Text(context.state.countdown.map { "\(context.state.label) \($0)" } ?? context.state.label)
                     .font(.caption.weight(.semibold))
+            } compactTrailing: {
+                Text(compactLabel(for: context.state))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(stateTint(for: context.state))
                     .lineLimit(1)
-                    .frame(maxWidth: 92)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: 84, alignment: .trailing)
             } minimal: {
                 PhaseIcon(state: context.state)
+                    .font(.caption2.weight(.semibold))
             }
             .keylineTint(stateTint(for: context.state))
         }
@@ -73,6 +62,22 @@ struct StardiveLiveActivity: Widget {
 }
 
 private let mutedAmberTint = Color(red: 0.96, green: 0.68, blue: 0.14)
+
+private func compactLabel(for state: StardiveActivityAttributes.ContentState) -> String {
+    if let seconds = state.countdown {
+        return "\(state.label) \(seconds)s"
+    }
+    if state.requiresManualApproval {
+        return "待审批"
+    }
+    if state.needsHelp {
+        return "需介入"
+    }
+    if isShowingMutedIndicator(state) {
+        return "已静音"
+    }
+    return state.label
+}
 
 private func isHighlightedReply(_ state: StardiveActivityAttributes.ContentState) -> Bool {
     state.isReply
@@ -126,93 +131,238 @@ private struct PhaseIcon: View {
     }
 }
 
-/// Approve/Cancel for manual high-risk approval; Resume/Stop for `need_help`; Cancel during countdown;
-/// otherwise Mute/Unmute + Stop.
-private struct SessionButton: View {
+/// Compact top-right controls for the Dynamic Island expanded view so `.center` text never clips.
+/// Full-width decision buttons for `requiresManualApproval` and `needsHelp` live in `.bottom`.
+private struct IslandTrailingControls: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
         if state.requiresManualApproval {
-            HStack(spacing: 6) {
-                Button(intent: ApproveRiskActionIntent()) {
-                    Label("确认执行", systemImage: "checkmark")
-                        .font(.caption.weight(.semibold))
-                }
-                .tint(.green)
-
-                Button(intent: CancelConfirmationIntent()) {
-                    Label("取消", systemImage: "xmark")
-                        .font(.caption.weight(.semibold))
-                }
-                .tint(.orange)
-            }
+            Text("待确认")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.orange.opacity(0.18), in: Capsule())
         } else if state.needsHelp {
-            HStack(spacing: 6) {
-                Button(intent: ResumeSessionIntent()) {
-                    Label("继续", systemImage: "play.fill")
-                        .font(.caption.weight(.semibold))
-                }
-                .tint(.green)
-
-                Button(intent: StopSessionIntent()) {
-                    Label("停止", systemImage: "stop.fill")
-                        .font(.caption.weight(.semibold))
-                }
-                .tint(.red)
-            }
+            Text("待处理")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.yellow)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.yellow.opacity(0.18), in: Capsule())
         } else if let seconds = state.countdown {
             Button(intent: CancelConfirmationIntent()) {
-                Label("取消 (\(seconds))", systemImage: "xmark")
-                    .font(.caption.weight(.semibold))
+                Text("取消 \(seconds)s")
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
             }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.mini)
             .tint(.orange)
         } else {
             HStack(spacing: 6) {
                 Button(intent: ToggleMicMuteIntent()) {
                     Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
                         .font(.caption.weight(.semibold))
+                        .frame(width: 16, height: 16)
                         .accessibilityLabel(state.isMicMuted ? "恢复收音" : "静音麦克风")
                 }
-                .tint(state.isMicMuted ? mutedAmberTint : .gray)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.circle)
+                .controlSize(.mini)
+                .tint(state.isMicMuted ? mutedAmberTint : Color.white.opacity(0.22))
 
                 Button(intent: StopSessionIntent()) {
-                    Label("停止", systemImage: "stop.fill")
+                    Image(systemName: "stop.fill")
                         .font(.caption.weight(.semibold))
+                        .frame(width: 16, height: 16)
+                        .accessibilityLabel("停止")
                 }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.circle)
+                .controlSize(.mini)
                 .tint(.red)
             }
         }
     }
 }
 
-private struct ExpandedCard: View {
+/// Full-width bottom content for Dynamic Island expanded view: clean reply text plus spacious
+/// two-column action buttons whenever approval or manual intervention is needed.
+private struct IslandBottomContent: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
-        HStack(alignment: state.isReply ? .top : .center, spacing: 12) {
-            PhaseIcon(state: state)
-                .font(.title2)
-                .padding(.top, state.isReply ? 2 : 0)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(state.label)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    if state.isReply, state.label != "AI 回复" {
-                        Text("AI 回复")
+        VStack(alignment: .leading, spacing: 8) {
+            if state.isReply, !state.heard.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    if state.label != "AI 回复" {
+                        Label("AI 回复", systemImage: "sparkles")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.mint)
                     }
-                }
-                if !state.heard.isEmpty {
                     Text(state.heard)
                         .font(.subheadline)
-                        .foregroundStyle(state.isReply ? .white : .white.opacity(0.7))
-                        .lineLimit(state.isReply ? 6 : 3)
+                        .foregroundStyle(.white)
+                        .lineLimit(4)
+                        .minimumScaleFactor(0.9)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(bottomFallbackText)
+                    .font(.footnote)
+                    .foregroundStyle(state.requiresManualApproval || state.needsHelp ? .white : .white.opacity(0.72))
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if state.requiresManualApproval {
+                HStack(spacing: 8) {
+                    Button(intent: ApproveRiskActionIntent()) {
+                        Label("确认执行", systemImage: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.green)
+
+                    Button(intent: CancelConfirmationIntent()) {
+                        Label("取消", systemImage: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+            } else if state.needsHelp {
+                HStack(spacing: 8) {
+                    Button(intent: ResumeSessionIntent()) {
+                        Label("已完成，继续", systemImage: "play.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.green)
+
+                    Button(intent: StopSessionIntent()) {
+                        Label("停止", systemImage: "stop.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.red)
                 }
             }
-            Spacer()
-            SessionButton(state: state)
+        }
+    }
+
+    private var bottomFallbackText: String {
+        if !state.heard.isEmpty { return state.heard }
+        if state.requiresManualApproval { return "请确认是否继续执行此不可逆操作。" }
+        if state.needsHelp { return "请完成面容 ID、验证码或登录后点击继续。" }
+        if state.isMicMuted { return "麦克风已静音，AI 正在安静执行任务。" }
+        return "请说出你想做的事。"
+    }
+}
+
+/// Lock Screen & Banner Live Activity card with full-width text and non-overlapping action buttons.
+private struct ExpandedCard: View {
+    let state: StardiveActivityAttributes.ContentState
+
+    private var needsBottomActionBar: Bool {
+        state.requiresManualApproval || state.needsHelp
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: state.isReply ? .top : .center, spacing: 12) {
+                PhaseIcon(state: state)
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(stateTint(for: state).opacity(0.16), in: Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(state.label)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if state.isReply, state.label != "AI 回复" {
+                            Text("AI 回复")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.mint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.mint.opacity(0.16), in: Capsule())
+                        }
+                    }
+                    if !state.heard.isEmpty {
+                        Text(state.heard)
+                            .font(.footnote)
+                            .foregroundStyle(state.isReply || needsBottomActionBar ? .white.opacity(0.92) : .white.opacity(0.68))
+                            .lineLimit(state.isReply ? 5 : 3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !needsBottomActionBar {
+                    IslandTrailingControls(state: state)
+                }
+            }
+
+            if state.requiresManualApproval {
+                HStack(spacing: 8) {
+                    Button(intent: ApproveRiskActionIntent()) {
+                        Label("确认执行", systemImage: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.green)
+
+                    Button(intent: CancelConfirmationIntent()) {
+                        Label("取消", systemImage: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+            } else if state.needsHelp {
+                HStack(spacing: 8) {
+                    Button(intent: ResumeSessionIntent()) {
+                        Label("已完成，继续", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.green)
+
+                    Button(intent: StopSessionIntent()) {
+                        Label("停止", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.red)
+                }
+            }
         }
     }
 }
