@@ -23,6 +23,15 @@ struct MissedPoint {
     }
 }
 
+/// Tracks repeated same-direction swipes that produced no new scrollable content.
+struct DeadSwipe: Sendable {
+    let direction: SwipeDirection
+    var unchangedCount: Int = 1
+
+    /// Blocks a 3rd+ redundant swipe in the same dead direction after 2 unchanged swipes.
+    var shouldBlock: Bool { unchangedCount >= 2 }
+}
+
 extension ScreenElement {
     func sameControl(as other: ScreenElement) -> Bool {
         kind == other.kind && label == other.label && identifier == other.identifier &&
@@ -39,9 +48,96 @@ extension ScreenElement {
 }
 
 extension Observation {
+    private static let bottomScrollMarkers: [String] = [
+        "没有更多", "已经到底", "到底了", "底线", "已显示全部", "全部加载", "仅展示",
+        "no more", "end of list", "all caught up",
+    ]
+
     func sameControls(as other: Observation) -> Bool {
         appBundleID == other.appBundleID && width == other.width && height == other.height &&
             keyboardVisible == other.keyboardVisible && elements == other.elements
+    }
+
+    /// True when the lower half of the screen displays an explicit end-of-list indicator.
+    var hasBottomScrollIndicator: Bool {
+        let thresholdY = height > 0 ? height * 0.50 : 0
+        return elements.contains { element in
+            guard element.centerY >= thresholdY else { return false }
+            let lower = element.label.lowercased()
+            guard !lower.isEmpty else { return false }
+            return Self.bottomScrollMarkers.contains(where: { lower.contains($0) })
+        }
+    }
+
+    /// True when two screens contain the exact same set of non-empty visible labels and every
+    /// matching label moved by at most `maxShift` points (e.g. an iOS rubber-band bounce at a
+    /// list boundary where elements jitter by a few points without real scrolling).
+    func sameLabelsWithinBounce(as other: Observation, maxShift: Double = 24) -> Bool {
+        if sameControls(as: other) { return true }
+        guard appBundleID == other.appBundleID, keyboardVisible == other.keyboardVisible else { return false }
+        let a = labelPositions(topRatio: 0.0, bottomRatio: 1.0)
+        let b = labelPositions(other, topRatio: 0.0, bottomRatio: 1.0)
+        guard !a.isEmpty, a.keys == b.keys else { return false }
+        for (label, yA) in a {
+            guard let yB = b[label], abs(yA - yB) <= maxShift else { return false }
+        }
+        return true
+    }
+
+    /// Bounce-tolerant scroll comparison: returns `true` when a swipe produced no meaningful new
+    /// list content, ignoring small iOS spring bounce offsets (`<= 40pt`) and fixed top/bottom chrome.
+    func sameScrollContent(as other: Observation) -> Bool {
+        if sameControls(as: other) { return true }
+        guard appBundleID == other.appBundleID, keyboardVisible == other.keyboardVisible else { return false }
+        let beforeMap = labelPositions(topRatio: 0.12, bottomRatio: 0.90)
+        let afterMap = labelPositions(other, topRatio: 0.12, bottomRatio: 0.90)
+        guard !beforeMap.isEmpty, !afterMap.isEmpty else { return false }
+        let beforeSet = Set(beforeMap.keys)
+        let afterSet = Set(afterMap.keys)
+        let shared = beforeSet.intersection(afterSet)
+        guard !shared.isEmpty else { return false }
+
+        // Ensure shared items did not scroll significantly (a real scroll shifts items by ~200–500pt,
+        // while a rubber-band bounce at the bottom jitters by only a few points).
+        let shifts = shared.compactMap { label -> Double? in
+            guard let y1 = beforeMap[label], let y2 = afterMap[label] else { return nil }
+            return abs(y1 - y2)
+        }.sorted()
+        let medianShift = shifts[shifts.count / 2]
+        guard medianShift <= 40 else { return false }
+
+        let newLabels = afterSet.subtracting(beforeSet)
+        if newLabels.isEmpty { return true }
+        let denom = max(beforeSet.count, afterSet.count)
+        return denom >= 4 && newLabels.count <= 1 && shared.count * 100 >= denom * 90
+    }
+
+    private func labelPositions(topRatio: Double, bottomRatio: Double) -> [String: Double] {
+        labelPositions(self, topRatio: topRatio, bottomRatio: bottomRatio)
+    }
+
+    private func labelPositions(_ obs: Observation, topRatio: Double, bottomRatio: Double) -> [String: Double] {
+        let topBand = obs.height > 0 ? obs.height * topRatio : 0
+        let bottomBand = obs.height > 0 ? obs.height * bottomRatio : .greatestFiniteMagnitude
+        var map: [String: Double] = [:]
+        for element in obs.elements {
+            guard element.centerY >= topBand && element.centerY <= bottomBand else { continue }
+            let cleaned = element.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !cleaned.isEmpty, cleaned != "unlabelled key" else { continue }
+            if map[cleaned] == nil {
+                map[cleaned] = element.centerY
+            }
+        }
+        if map.isEmpty, topRatio > 0 || bottomRatio < 1 {
+            for element in obs.elements {
+                let cleaned = element.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !cleaned.isEmpty, cleaned != "unlabelled key" else { continue }
+                if map[cleaned] == nil {
+                    map[cleaned] = element.centerY
+                }
+            }
+        }
+        return map
     }
 
     /// Do not redirect a tap silently. The model must choose the editor itself, through

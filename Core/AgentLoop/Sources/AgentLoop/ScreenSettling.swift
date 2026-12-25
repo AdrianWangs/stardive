@@ -192,9 +192,11 @@ public struct AdaptiveSettling: ScreenSettling {
         let first = try await phone.observe(includeImage: true)
         if !first.elements.isEmpty {
             guard let previous else { return first }
+            // Treat tiny rubber-band bounce offsets with identical visible labels as not-yet-settled
+            // so spring animations at list boundaries finish before we capture the resting frame.
             let changed = first.appBundleID != previous.appBundleID
                 || first.keyboardVisible != previous.keyboardVisible
-                || !first.sameControls(as: previous)
+                || !first.sameLabelsWithinBounce(as: previous)
             if changed {
                 return first
             }

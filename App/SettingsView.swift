@@ -147,6 +147,20 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("step-limit")
 
+                    Picker("上下文窗口上限", selection: $session.contextWindowOption) {
+                        ForEach(SessionController.ContextWindowOption.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .accessibilityIdentifier("context-window-option")
+
+                    Picker("视觉上下文滑窗", selection: $session.visualWindowFrames) {
+                        ForEach(SessionController.VisualWindowFramesOption.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .accessibilityIdentifier("visual-window-frames")
+
                     Picker("屏幕感知模式", selection: $session.visionPolicy) {
                         Text("始终发送截图（推荐 · 高准确率）").tag(VisionPolicy.always)
                         Text("智能按需看图").tag(VisionPolicy.onDemand)
@@ -384,13 +398,15 @@ struct SettingsView: View {
     }
 
     private var visionPolicyFooter: String {
+        let budgetText = SessionController.ContextWindowOption.formattedTokens(session.effectiveContextTokenBudget)
+        let contextSummary = "多轮上下文已启用（当前上限 \(budgetText)）：最近 \(session.visualWindowFrames.rawValue) 帧保留原图以对比前后画面，更早轮次自动剥图保留页面正文，逼近上限时自动滚动压缩。"
         switch session.visionPolicy {
         case .always:
-            "始终发送截图（推荐）：每步均附带截图与控件树，复杂页面与图标按钮准确率最高。"
+            return "\(contextSummary) 始终发送截图：复杂页面与图标按钮准确率最高。"
         case .onDemand:
-            "智能按需看图：常规页面仅传控件树，遇到浏览器、稀疏界面或卡壳时自动补发截图。"
+            return "\(contextSummary) 智能按需看图：常规页面仅传控件树，遇到浏览器、稀疏界面或卡壳时自动补发截图。"
         case .textOnly:
-            "纯控件树：本地跳过截图采集，仅在页面无控件时才补图，延迟最低。"
+            return "\(contextSummary) 纯控件树：本地跳过截图采集，仅在页面无控件时才补图，延迟最低。"
         }
     }
 

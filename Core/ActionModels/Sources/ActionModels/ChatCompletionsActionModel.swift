@@ -121,29 +121,42 @@ public struct ChatCompletionsActionModel: ActionModel {
 
     // MARK: - Request
 
-    /// The HTTP request for `request`: a streaming POST with the system prompt, one user message
-    /// and the extra body parameters.
+    /// The HTTP request for `request`: a streaming POST with the system prompt, managed multi-turn
+    /// user/assistant messages, and the extra body parameters.
     func makeURLRequest(for request: ModelRequest) throws -> URLRequest {
-        let text = ActionPrompt.userText(for: request, coordinates: configuration.coordinates)
-        let userContent: JSONValue
-        if configuration.sendsScreenshot, let jpeg = request.observation.jpeg {
-            userContent = [
-                ["type": "text", "text": .string(text)],
-                ["type": "image_url", "image_url": ["url": .string("data:image/jpeg;base64," + jpeg.base64EncodedString())]],
-            ]
-        } else {
-            userContent = .string(text)
+        let promptMessages = ActionPrompt.messages(
+            for: request,
+            coordinates: configuration.coordinates,
+            sendsScreenshot: configuration.sendsScreenshot
+        )
+        var wireMessages: [JSONValue] = [
+            ["role": "system", "content": .string(ActionPrompt.system(
+                coordinates: configuration.coordinates,
+                includeScriptGuide: request.includeScriptGuide
+            ))],
+        ]
+        wireMessages.reserveCapacity(promptMessages.count + 1)
+        for message in promptMessages {
+            switch message.role {
+            case .user:
+                let content: JSONValue
+                if let jpeg = message.jpeg {
+                    content = [
+                        ["type": "text", "text": .string(message.text)],
+                        ["type": "image_url", "image_url": ["url": .string("data:image/jpeg;base64," + jpeg.base64EncodedString())]],
+                    ]
+                } else {
+                    content = .string(message.text)
+                }
+                wireMessages.append(["role": "user", "content": content])
+            case .assistant:
+                wireMessages.append(["role": "assistant", "content": .string(message.text)])
+            }
         }
         var body: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": true,
-            "messages": [
-                ["role": "system", "content": .string(ActionPrompt.system(
-                    coordinates: configuration.coordinates,
-                    includeScriptGuide: request.includeScriptGuide
-                ))],
-                ["role": "user", "content": userContent],
-            ],
+            "messages": .array(wireMessages),
         ]
         body.merge(configuration.extraBody) { _, extra in extra }
 

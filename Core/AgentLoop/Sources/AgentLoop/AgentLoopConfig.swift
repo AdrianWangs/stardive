@@ -134,6 +134,14 @@ public struct AgentLoopConfig: Sendable {
     /// Consecutive batches whose actions leave the screen controls unchanged before forcing a
     /// screenshot and attaching a short stuck-recovery notice. `<= 0` disables stuck detection.
     public var stuckDetectionThreshold: Int
+    /// Target token budget for managed multi-turn context inside the underlying action model
+    /// (e.g. `128_000`, `272_000`, `512_000`, `1_000_000`). Set `<= 0` to disable multi-turn
+    /// conversation history and send stateless single-user requests.
+    public var contextTokenBudget: Int
+    /// Maximum number of consecutive screenshots kept in the Hot visual window per request
+    /// (including the current observation). E.g. `3` keeps screenshots on the 2 most recent prior
+    /// turns plus the current screen so the model can natively compare frames.
+    public var visualWindowFrames: Int
 
     public init(
         maxActions: Int = 25,
@@ -158,7 +166,9 @@ public struct AgentLoopConfig: Sendable {
         visionPolicy: VisionPolicy = .always,
         tapFreshness: TimeInterval = 2,
         verifiesBeforeDone: Bool = false,
-        stuckDetectionThreshold: Int = 2
+        stuckDetectionThreshold: Int = 2,
+        contextTokenBudget: Int = 272_000,
+        visualWindowFrames: Int = 3
     ) {
         self.maxActions = maxActions
         self.maxModelCalls = maxModelCalls
@@ -183,5 +193,7 @@ public struct AgentLoopConfig: Sendable {
         self.tapFreshness = tapFreshness
         self.verifiesBeforeDone = verifiesBeforeDone
         self.stuckDetectionThreshold = stuckDetectionThreshold
+        self.contextTokenBudget = contextTokenBudget
+        self.visualWindowFrames = max(1, visualWindowFrames)
     }
 }

@@ -714,11 +714,11 @@ public enum ScriptEngine {
                     if let stop = try await run(body) { return stop }
                     if stepsExecuted > stepsBefore {
                         let afterObs = try await freshObservation()
-                        if beforeObs.sameControls(as: afterObs) {
+                        if beforeObs.sameScrollContent(as: afterObs) {
                             unchangedStreak += 1
                             if limits.maxUnchangedLoopIterations > 0,
                                unchangedStreak >= limits.maxUnchangedLoopIterations {
-                                return .abortedStuck(reason: "repeat loop left screen unchanged for \(unchangedStreak) consecutive iterations")
+                                return .abortedStuck(reason: "repeat loop left screen unchanged for \(unchangedStreak) consecutive iterations (end of scrollable content reached)")
                             }
                         } else {
                             unchangedStreak = 0
@@ -779,12 +779,12 @@ public enum ScriptEngine {
                 if let stop = try await run(body) { return stop }
                 if stepsExecuted > stepsBefore {
                     let afterObs = try await freshObservation()
-                    if beforeObs.sameControls(as: afterObs) {
+                    if beforeObs.sameScrollContent(as: afterObs) {
                         unchangedStreak += 1
                         if limits.maxUnchangedLoopIterations > 0,
                            unchangedStreak >= limits.maxUnchangedLoopIterations {
                             let kind = expectExists ? "while_exists" : "while_not_exists"
-                            return .abortedStuck(reason: "\(kind) \"\(text)\" loop left screen unchanged for \(unchangedStreak) consecutive iterations")
+                            return .abortedStuck(reason: "\(kind) \"\(text)\" loop left screen unchanged for \(unchangedStreak) consecutive iterations (end of scrollable content reached)")
                         }
                     } else {
                         unchangedStreak = 0
@@ -838,7 +838,7 @@ public enum ScriptEngine {
                     if let hit = next.bestMatch(forText: label) {
                         return try await performMatchedTap(element: hit, originalAction: action, label: label, on: next)
                     }
-                    if next.sameControls(as: latest) {
+                    if next.sameScrollContent(as: latest) {
                         break
                     }
                     latest = next

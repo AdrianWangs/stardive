@@ -43,6 +43,8 @@ final class SessionController: ObservableObject {
         static let userContext = "userContext"
         static let stepLimit = "stepLimit"
         static let visionPolicy = "visionPolicy"
+        static let contextWindowOption = "contextWindowOption"
+        static let visualWindowFrames = "visualWindowFrames"
         static let autoMuteWhileActing = "autoMuteWhileActing"
         static let voiceProcessingEnabled = "voiceProcessingEnabled"
         static let riskConfirmationMode = "riskConfirmationMode"
@@ -131,6 +133,49 @@ final class SessionController: ObservableObject {
             case .steps30: "30 步"
             case .steps60: "60 步"
             case .steps100: "100 步"
+            }
+        }
+    }
+
+    enum ContextWindowOption: Int, CaseIterable, Identifiable, Sendable {
+        case auto = 0
+        case k128 = 128_000
+        case k272 = 272_000
+        case k512 = 512_000
+        case m1 = 1_000_000
+
+        var id: Int { rawValue }
+
+        var title: String {
+            switch self {
+            case .auto: "自动匹配模型（推荐 · 128K~1M）"
+            case .k128: "128K Tokens"
+            case .k272: "272K Tokens（GPT 标准）"
+            case .k512: "512K Tokens"
+            case .m1: "1M Tokens（超长多屏任务）"
+            }
+        }
+
+        static func formattedTokens(_ tokens: Int) -> String {
+            if tokens >= 1_000_000 {
+                return "\(tokens / 1_000_000)M Tokens"
+            }
+            return "\(tokens / 1_000)K Tokens"
+        }
+    }
+
+    enum VisualWindowFramesOption: Int, CaseIterable, Identifiable, Sendable {
+        case two = 2
+        case three = 3
+        case five = 5
+
+        var id: Int { rawValue }
+
+        var title: String {
+            switch self {
+            case .two: "2 帧（上一帧 + 当前帧 · 省流）"
+            case .three: "3 帧（推荐 · 连续视觉对比）"
+            case .five: "5 帧（强视觉记忆）"
             }
         }
     }
@@ -411,6 +456,30 @@ final class SessionController: ObservableObject {
         defaults.set(policy.rawValue, forKey: PreferenceKey.visionPolicy)
     }
 
+    static func loadContextWindowOption(from defaults: UserDefaults = .standard) -> ContextWindowOption {
+        guard defaults.object(forKey: PreferenceKey.contextWindowOption) != nil,
+              let option = ContextWindowOption(rawValue: defaults.integer(forKey: PreferenceKey.contextWindowOption)) else {
+            return .auto
+        }
+        return option
+    }
+
+    static func saveContextWindowOption(_ option: ContextWindowOption, to defaults: UserDefaults = .standard) {
+        defaults.set(option.rawValue, forKey: PreferenceKey.contextWindowOption)
+    }
+
+    static func loadVisualWindowFrames(from defaults: UserDefaults = .standard) -> VisualWindowFramesOption {
+        guard defaults.object(forKey: PreferenceKey.visualWindowFrames) != nil,
+              let option = VisualWindowFramesOption(rawValue: defaults.integer(forKey: PreferenceKey.visualWindowFrames)) else {
+            return .three
+        }
+        return option
+    }
+
+    static func saveVisualWindowFrames(_ option: VisualWindowFramesOption, to defaults: UserDefaults = .standard) {
+        defaults.set(option.rawValue, forKey: PreferenceKey.visualWindowFrames)
+    }
+
     static func loadParallelListening(from defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: PreferenceKey.parallelListening) as? Bool ?? true
     }
@@ -503,7 +572,9 @@ final class SessionController: ObservableObject {
         speechMode: SpeechDuringTaskMode? = nil,
         stepLimit: StepLimitOption = .unlimited,
         visionPolicy: VisionPolicy = .always,
-        riskConfirmationMode: RiskConfirmationMode? = nil
+        riskConfirmationMode: RiskConfirmationMode? = nil,
+        contextTokenBudget: Int = 272_000,
+        visualWindowFrames: Int = 3
     ) -> AgentLoopConfig {
         let resolvedMode = speechMode ?? (parallelListening ? .parallelQueue : .interruptAlways)
         var config = AgentLoopConfig()
@@ -514,6 +585,8 @@ final class SessionController: ObservableObject {
         config.glanceFreshness = 1.5
         config.tapFreshness = 6.0
         config.visionPolicy = visionPolicy
+        config.contextTokenBudget = contextTokenBudget
+        config.visualWindowFrames = max(1, visualWindowFrames)
         if let riskConfirmationMode {
             config.riskConfirmationMode = riskConfirmationMode
         } else if skipActionCountdowns {
@@ -569,6 +642,19 @@ final class SessionController: ObservableObject {
     }
     @Published var visionPolicy = SessionController.loadVisionPolicy() {
         didSet { SessionController.saveVisionPolicy(visionPolicy) }
+    }
+    @Published var contextWindowOption = SessionController.loadContextWindowOption() {
+        didSet { SessionController.saveContextWindowOption(contextWindowOption) }
+    }
+    @Published var visualWindowFrames = SessionController.loadVisualWindowFrames() {
+        didSet { SessionController.saveVisualWindowFrames(visualWindowFrames) }
+    }
+
+    var effectiveContextTokenBudget: Int {
+        ModelContextBudget.effectiveBudgetTokens(
+            requested: contextWindowOption.rawValue,
+            modelID: actionChoice.primaryID
+        )
     }
     @Published var autoMuteWhileActing = SessionController.loadAutoMuteWhileActing() {
         didSet { SessionController.saveAutoMuteWhileActing(autoMuteWhileActing) }
@@ -819,7 +905,9 @@ final class SessionController: ObservableObject {
                     speechMode: self.speechDuringTaskMode,
                     stepLimit: self.stepLimit,
                     visionPolicy: self.visionPolicy,
-                    riskConfirmationMode: self.riskConfirmationPreference.loopMode
+                    riskConfirmationMode: self.riskConfirmationPreference.loopMode,
+                    contextTokenBudget: self.effectiveContextTokenBudget,
+                    visualWindowFrames: self.visualWindowFrames.rawValue
                 )
                 let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: self.log), model: model, config: config)
                 self.loop = loop
@@ -963,7 +1051,9 @@ final class SessionController: ObservableObject {
                 speechMode: speechDuringTaskMode,
                 stepLimit: stepLimit,
                 visionPolicy: visionPolicy,
-                riskConfirmationMode: riskConfirmationPreference.loopMode
+                riskConfirmationMode: riskConfirmationPreference.loopMode,
+                contextTokenBudget: effectiveContextTokenBudget,
+                visualWindowFrames: visualWindowFrames.rawValue
             )
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
@@ -1136,7 +1226,9 @@ final class SessionController: ObservableObject {
                 speechMode: speechDuringTaskMode,
                 stepLimit: stepLimit,
                 visionPolicy: visionPolicy,
-                riskConfirmationMode: riskConfirmationPreference.loopMode
+                riskConfirmationMode: riskConfirmationPreference.loopMode,
+                contextTokenBudget: effectiveContextTokenBudget,
+                visualWindowFrames: visualWindowFrames.rawValue
             )
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop

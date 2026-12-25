@@ -157,6 +157,49 @@ final class ChatCompletionsActionModelTests: XCTestCase {
         XCTAssertEqual(imageMissing[1]["content"] as? String, ActionPrompt.userText(for: noImage))
     }
 
+    func testMultiTurnConversationSerializesWarmTextAndHotImages() throws {
+        let priorJPEG = Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9])
+        let request = ModelRequest(
+            instruction: "汇总订单",
+            observation: screen,
+            conversationTurns: [
+                ConversationTurn(
+                    turnIndex: 1,
+                    appBundleID: "com.meituan.imeituan",
+                    screenWidth: 440,
+                    screenHeight: 956,
+                    screenSummary: "订单1 瑞幸",
+                    jpeg: nil,
+                    assistantActions: [.swipe(.up)],
+                    outcomes: [CompletedStep(action: .swipe(.up))]
+                ),
+                ConversationTurn(
+                    turnIndex: 2,
+                    appBundleID: "com.meituan.imeituan",
+                    screenWidth: 440,
+                    screenHeight: 956,
+                    screenSummary: "订单2 喜茶",
+                    jpeg: priorJPEG,
+                    assistantActions: [.swipe(.up)],
+                    outcomes: [CompletedStep(action: .swipe(.up), outcome: "swipe sent, screen content unchanged")]
+                ),
+            ]
+        )
+        let json = try body(of: model().makeURLRequest(for: request))
+        let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+        // system + user(turn1 text) + assistant(turn1) + user(turn2 text+img) + assistant(turn2) + user(current text+img)
+        XCTAssertEqual(messages.count, 6)
+        XCTAssertEqual(messages.map { $0["role"] as? String }, ["system", "user", "assistant", "user", "assistant", "user"])
+        XCTAssertTrue(messages[1]["content"] is String, "Warm turn sends plain text without image_url")
+        XCTAssertEqual(messages[2]["content"] as? String, "swipe up")
+        let hotParts = try XCTUnwrap(messages[3]["content"] as? [[String: Any]])
+        XCTAssertEqual(hotParts.count, 2)
+        XCTAssertEqual(hotParts[1]["type"] as? String, "image_url")
+        let currentParts = try XCTUnwrap(messages[5]["content"] as? [[String: Any]])
+        XCTAssertEqual(currentParts.count, 2)
+        XCTAssertEqual(currentParts[1]["type"] as? String, "image_url")
+    }
+
     func testUserText() {
         let request = ModelRequest(instruction: "Work out 7 times 8\nno, 7 times 9", observation: screen, history: [
             CompletedStep(action: .tap(element: 37), target: "7"),

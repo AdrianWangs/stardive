@@ -278,4 +278,92 @@ final class ActionPromptTests: XCTestCase {
         XCTAssertEqual(ActionLine.format(.saveSkill(name: "每日签到", triggers: ["每日签到", "帮我签到"])), "save_skill \"每日签到\" \"每日签到|帮我签到\"")
         XCTAssertEqual(ActionLine.parse("save_skill \"瑞幸拿铁\""), .saveSkill(name: "瑞幸拿铁", triggers: ["瑞幸拿铁"]))
     }
+
+    func testBasePromptIncludesNoteAndSelectElementsPreservesBottomFooter() {
+        let base = ActionPrompt.system()
+        XCTAssertTrue(base.contains("note \"<fact>\""))
+        XCTAssertTrue(base.contains("STOP scrolling"))
+
+        var dense: [ScreenElement] = []
+        for i in 1...199 {
+            let isButton = i <= 140
+            dense.append(ScreenElement(
+                index: i,
+                kind: isButton ? "Button" : "StaticText",
+                label: isButton ? "再来一单\(i)" : "订单明细\(i)",
+                x: 16, y: Double(i * 4), width: 300, height: 24
+            ))
+        }
+        dense.append(ScreenElement(index: 200, kind: "StaticText", label: "没有更多订单了", x: 100, y: 830, width: 200, height: 20))
+        let selected = ActionPrompt.selectElements(from: dense, limit: 160)
+        XCTAssertEqual(selected.count, 160)
+        XCTAssertTrue(selected.contains(where: { $0.index == 200 && $0.label == "没有更多订单了" }))
+    }
+
+    func testMultiTurnMessagesPreserveWarmTextAndHotImagesAndModelContextBudgets() {
+        let img2 = Data([0xFF, 0xD8, 0x02, 0xFF, 0xD9])
+        let img3 = Data([0xFF, 0xD8, 0x03, 0xFF, 0xD9])
+        let request = ModelRequest(
+            instruction: "汇总美团最近一个月的饮品订单",
+            observation: Observation(
+                jpeg: img3,
+                width: 402,
+                height: 874,
+                elements: [
+                    ScreenElement(index: 1, kind: "StaticText", label: "霸王茶姬 伯牙绝弦", x: 16, y: 200, width: 300, height: 30),
+                    ScreenElement(index: 2, kind: "StaticText", label: "没有更多订单了", x: 120, y: 800, width: 160, height: 24),
+                ],
+                appBundleID: "com.meituan.imeituan"
+            ),
+            userContext: "记录到苹果备忘录",
+            scratchpad: ["12-22 瑞幸生椰拿铁"],
+            conversationTurns: [
+                ConversationTurn(
+                    turnIndex: 1,
+                    appBundleID: "com.meituan.imeituan",
+                    screenWidth: 402,
+                    screenHeight: 874,
+                    screenSummary: "瑞幸咖啡 生椰拿铁 12-22 ¥16 | 喜茶 多肉葡萄 12-19 ¥19",
+                    jpeg: nil,
+                    assistantActions: [.note(text: "12-22 瑞幸生椰拿铁"), .swipe(.up)],
+                    outcomes: [CompletedStep(action: .note(text: "12-22 瑞幸生椰拿铁")), CompletedStep(action: .swipe(.up))]
+                ),
+                ConversationTurn(
+                    turnIndex: 2,
+                    appBundleID: "com.meituan.imeituan",
+                    screenWidth: 402,
+                    screenHeight: 874,
+                    screenSummary: "霸王茶姬 伯牙绝弦 12-15 ¥18 | 没有更多订单了",
+                    jpeg: img2,
+                    assistantActions: [.swipe(.up)],
+                    outcomes: [CompletedStep(action: .swipe(.up), outcome: "swipe sent, screen content unchanged (possible end of list)")]
+                ),
+            ],
+            compactedContextSummary: "[Turns 0] opened 美团"
+        )
+
+        let msgs = ActionPrompt.messages(for: request, coordinates: .points, sendsScreenshot: true)
+        XCTAssertEqual(msgs.map(\.role), [.user, .assistant, .user, .assistant, .user])
+        XCTAssertTrue(msgs[0].text.contains("User profile & preferences:\n记录到苹果备忘录"))
+        XCTAssertTrue(msgs[0].text.contains("Earlier compacted task context:\n[Turns 0] opened 美团"))
+        XCTAssertTrue(msgs[0].text.contains("瑞幸咖啡 生椰拿铁"))
+        XCTAssertNil(msgs[0].jpeg, "Warm turn 1 has its JPEG stripped")
+        XCTAssertEqual(msgs[1].text, "note \"12-22 瑞幸生椰拿铁\"\nswipe up")
+        XCTAssertEqual(msgs[2].jpeg, img2, "Hot turn 2 keeps its JPEG")
+        XCTAssertEqual(msgs[3].text, "swipe up")
+        XCTAssertTrue(msgs[4].text.contains("swipe up -> swipe sent, screen content unchanged"))
+        XCTAssertTrue(msgs[4].text.contains("Scratchpad notes:\n- 12-22 瑞幸生椰拿铁"))
+        XCTAssertEqual(msgs[4].jpeg, img3, "Current turn keeps its JPEG")
+
+        // Model context budget resolution
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "gemini-4-neon"), 1_000_000)
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "openai/gpt-6.1-terra"), 1_000_000)
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "gpt-5.4-mini"), 1_000_000)
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "gpt-5"), 272_000)
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "anthropic/claude-sonnet-4.6"), 200_000)
+        XCTAssertEqual(ModelContextBudget.defaultContextTokens(forModelID: "deepseek/deepseek-v4.1-flash-1214"), 128_000)
+        XCTAssertEqual(ModelContextBudget.effectiveBudgetTokens(requested: 272_000, modelID: "gemini-4-neon"), 272_000)
+        XCTAssertEqual(ModelContextBudget.effectiveBudgetTokens(requested: 1_000_000, modelID: "gpt-5"), 1_000_000)
+        XCTAssertEqual(ModelContextBudget.effectiveBudgetTokens(requested: 0, modelID: "gpt-5"), 272_000)
+    }
 }

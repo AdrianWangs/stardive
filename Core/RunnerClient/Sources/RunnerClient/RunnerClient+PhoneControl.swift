@@ -45,7 +45,7 @@ extension RunnerClient: PhoneControl {
         var params: [String: JSONValue] = ["include_image": .bool(includeImage)]
         if includeImage {
             params["scale"] = 1
-            params["quality"] = 0.34
+            params["quality"] = 0.45
         }
         let reply = try await call("observe", params)
         guard let source = reply["source"]?.stringValue else {
@@ -223,7 +223,7 @@ extension RunnerClient: PhoneControl {
     }
 
     private func screenshot() async throws -> (jpeg: Data, width: Double?, height: Double?) {
-        let shot = try await call("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.38])
+        let shot = try await call("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.45])
         guard let encoded = shot["data"]?.stringValue, let jpeg = Data(base64Encoded: encoded) else {
             throw RunnerError.invalidResponse("screenshot returned no base64 image data")
         }

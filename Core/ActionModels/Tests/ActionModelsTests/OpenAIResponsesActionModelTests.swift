@@ -44,6 +44,43 @@ final class OpenAIResponsesActionModelTests: XCTestCase {
         XCTAssertEqual(content[1]["image_url"] as? String, "data:image/jpeg;base64,/9j/2Q==")
     }
 
+    func testResponsesMultiTurnSerializesAlternatingUserAndAssistantOutputText() throws {
+        let model = OpenAIResponsesActionModel(
+            .init(model: "gpt-6.1-terra", reasoningEffort: "low"),
+            tokenProvider: { self.key },
+            session: StubURLProtocol.session()
+        )
+        let req = try model.makeURLRequest(
+            for: ModelRequest(
+                instruction: "汇总订单",
+                observation: screen,
+                conversationTurns: [
+                    ConversationTurn(
+                        turnIndex: 1,
+                        appBundleID: "com.meituan.imeituan",
+                        screenWidth: 402,
+                        screenHeight: 874,
+                        screenSummary: "瑞幸生椰拿铁",
+                        jpeg: Data([0xFF, 0xD8, 0x05, 0xFF, 0xD9]),
+                        assistantActions: [.swipe(.up)],
+                        outcomes: [CompletedStep(action: .swipe(.up))]
+                    ),
+                ]
+            ),
+            bearerToken: key
+        )
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(req.httpBody)) as? [String: Any])
+        let input = try XCTUnwrap(json["input"] as? [[String: Any]])
+        XCTAssertEqual(input.count, 3)
+        XCTAssertEqual(input.map { $0["role"] as? String }, ["user", "assistant", "user"])
+        let assistantContent = try XCTUnwrap(input[1]["content"] as? [[String: Any]])
+        XCTAssertEqual(assistantContent.first?["type"] as? String, "output_text")
+        XCTAssertEqual(assistantContent.first?["text"] as? String, "swipe up")
+        let turn1Content = try XCTUnwrap(input[0]["content"] as? [[String: Any]])
+        XCTAssertEqual(turn1Content.count, 2)
+        XCTAssertEqual(turn1Content[1]["type"] as? String, "input_image")
+    }
+
     func testStreamsActionsFromResponsesSSEAndCapturesUsage() async throws {
         StubURLProtocol.script(.init(chunks: [
             RecordedStreamTests.stream([

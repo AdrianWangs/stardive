@@ -219,6 +219,54 @@ public struct CompletedStep: Sendable, Equatable {
     }
 }
 
+/// One prior turn in the underlying action model's managed multi-turn conversation history.
+///
+/// Recent turns inside the Hot visual window keep `jpeg` so the multimodal model can directly
+/// compare consecutive screenshots (e.g. detecting that a list reached its bottom or a popup did
+/// not dismiss). Older turns in the Warm window strip `jpeg` while retaining a compact digest of
+/// visible screen content (`screenSummary`), the model's `assistantActions`, and real `outcomes`.
+public struct ConversationTurn: Sendable, Equatable {
+    /// 1-based round number within the current task.
+    public var turnIndex: Int
+    /// Foreground app bundle ID observed on this turn.
+    public var appBundleID: String
+    /// Screen dimensions in points on this turn.
+    public var screenWidth: Double
+    public var screenHeight: Double
+    /// Deduplicated visible screen content digest preserved even after the screenshot is pruned.
+    public var screenSummary: String
+    /// Raw JPEG screenshot kept only while this turn sits inside the Hot visual window.
+    public var jpeg: Data?
+    /// Canonical actions emitted by the model on this turn.
+    public var assistantActions: [Action]
+    /// Execution outcomes for the actions performed on this turn.
+    public var outcomes: [CompletedStep]
+    /// Optional user steering message delivered on this turn.
+    public var userMessage: String
+
+    public init(
+        turnIndex: Int,
+        appBundleID: String = "",
+        screenWidth: Double = 0,
+        screenHeight: Double = 0,
+        screenSummary: String = "",
+        jpeg: Data? = nil,
+        assistantActions: [Action] = [],
+        outcomes: [CompletedStep] = [],
+        userMessage: String = ""
+    ) {
+        self.turnIndex = turnIndex
+        self.appBundleID = appBundleID
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
+        self.screenSummary = screenSummary
+        self.jpeg = jpeg
+        self.assistantActions = assistantActions
+        self.outcomes = outcomes
+        self.userMessage = userMessage
+    }
+}
+
 public struct ModelRequest: Sendable {
     /// What the user asked for, with any later corrections appended on new lines.
     public var instruction: String
@@ -247,6 +295,11 @@ public struct ModelRequest: Sendable {
     public var recoveryHint: String = ""
     /// When `true`, appends the local Mini-DSL scripting & skill-saving guide to the system prompt.
     public var includeScriptGuide: Bool = false
+    /// Managed multi-turn conversation history (Warm text turns + Hot visual turns) within the
+    /// current task, rendered as real alternating `user` / `assistant` messages.
+    public var conversationTurns: [ConversationTurn] = []
+    /// Cold-tier rolling summary produced when older Warm turns are auto-compacted near budget.
+    public var compactedContextSummary: String = ""
 
     public init(
         instruction: String,
@@ -261,7 +314,9 @@ public struct ModelRequest: Sendable {
         activePlan: String = "",
         scratchpad: [String] = [],
         recoveryHint: String = "",
-        includeScriptGuide: Bool = false
+        includeScriptGuide: Bool = false,
+        conversationTurns: [ConversationTurn] = [],
+        compactedContextSummary: String = ""
     ) {
         self.instruction = instruction
         self.observation = observation
@@ -276,6 +331,8 @@ public struct ModelRequest: Sendable {
         self.scratchpad = scratchpad
         self.recoveryHint = recoveryHint
         self.includeScriptGuide = includeScriptGuide
+        self.conversationTurns = conversationTurns
+        self.compactedContextSummary = compactedContextSummary
     }
 }
 

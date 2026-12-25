@@ -140,15 +140,37 @@ public struct OpenAIResponsesActionModel: ActionModel {
     // MARK: - Request
 
     func makeURLRequest(for request: ModelRequest, bearerToken: String) throws -> URLRequest {
-        let text = ActionPrompt.userText(for: request, coordinates: configuration.coordinates)
-        var contentParts: [JSONValue] = [
-            ["type": "input_text", "text": .string(text)]
-        ]
-        if configuration.sendsScreenshot, let jpeg = request.observation.jpeg {
-            contentParts.append([
-                "type": "input_image",
-                "image_url": .string("data:image/jpeg;base64," + jpeg.base64EncodedString()),
-            ])
+        let promptMessages = ActionPrompt.messages(
+            for: request,
+            coordinates: configuration.coordinates,
+            sendsScreenshot: configuration.sendsScreenshot
+        )
+        var inputItems: [JSONValue] = []
+        inputItems.reserveCapacity(promptMessages.count)
+        for message in promptMessages {
+            switch message.role {
+            case .user:
+                var contentParts: [JSONValue] = [
+                    ["type": "input_text", "text": .string(message.text)],
+                ]
+                if let jpeg = message.jpeg {
+                    contentParts.append([
+                        "type": "input_image",
+                        "image_url": .string("data:image/jpeg;base64," + jpeg.base64EncodedString()),
+                    ])
+                }
+                inputItems.append([
+                    "role": "user",
+                    "content": .array(contentParts),
+                ])
+            case .assistant:
+                inputItems.append([
+                    "role": "assistant",
+                    "content": [
+                        ["type": "output_text", "text": .string(message.text)],
+                    ],
+                ])
+            }
         }
 
         var body: [String: JSONValue] = [
@@ -157,12 +179,7 @@ public struct OpenAIResponsesActionModel: ActionModel {
                 coordinates: configuration.coordinates,
                 includeScriptGuide: request.includeScriptGuide
             )),
-            "input": [
-                [
-                    "role": "user",
-                    "content": .array(contentParts),
-                ]
-            ],
+            "input": .array(inputItems),
             "stream": true,
             "store": false,
             "max_output_tokens": .integer(configuration.maxOutputTokens),

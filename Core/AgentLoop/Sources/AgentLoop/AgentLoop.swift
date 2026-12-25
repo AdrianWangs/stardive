@@ -206,7 +206,11 @@ public actor AgentLoop {
                 spoken: heard,
                 isSpoken: isSpoken,
                 spokenAt: isSpoken ? now : nil,
-                scriptGuideLoaded: Self.explicitlyRequestsScripting(heard)
+                scriptGuideLoaded: Self.explicitlyRequestsScripting(heard),
+                contextManager: ActionContextManager(
+                    tokenBudget: config.contextTokenBudget,
+                    maxVisualFrames: config.visualWindowFrames
+                )
             )
         }
         guard let assignment else { return }
@@ -323,7 +327,16 @@ public actor AgentLoop {
         }
         let now = clock.now()
         assignmentCount += 1
-        let newAssignment = Assignment(id: assignmentCount, spoken: resolvedInstruction, isSpoken: true, spokenAt: now)
+        let newAssignment = Assignment(
+            id: assignmentCount,
+            spoken: resolvedInstruction,
+            isSpoken: true,
+            spokenAt: now,
+            contextManager: ActionContextManager(
+                tokenBudget: config.contextTokenBudget,
+                maxVisualFrames: config.visualWindowFrames
+            )
+        )
         assignment = newAssignment
         turnCount += 1
         activeTurn = (turnCount, newAssignment.id)
@@ -599,9 +612,21 @@ public actor AgentLoop {
             emit(.thinking(about: pendingOrHeard(in: turn)))
             let before = observation
             let performed = turn.metrics.actions
+            let historyStart = assignment?.id == turn.assignmentID ? (assignment?.history.count ?? 0) : 0
             turn.lastBatchHadNonKeyMutation = false
+            turn.lastBatchWasSwipe = false
+            turn.lastBatchEmittedActions = []
+            turn.lastBatchDeliveredMessage = ""
+            turn.lastBatchRequestObservation = before
             let end = try await runBatch(decidedFrom: observation, turn: &turn)
-            if case .done = end { return }
+            if case .done = end {
+                recordManagedContextTurn(
+                    observation: turn.lastBatchRequestObservation ?? before,
+                    historyStart: historyStart,
+                    turn: turn
+                )
+                return
+            }
             // Checked before settling and looking, which would only delay the error. Calls
             // made while the user was speaking are bounded by the speech itself.
             if config.maxModelCalls > 0, turn.metrics.modelCalls - turn.metrics.earlyModelCalls >= config.maxModelCalls {
@@ -623,21 +648,34 @@ public actor AgentLoop {
                 observation = try await settledLook(after: before, forceScreenshot: turn.forceScreenshotNextLook)
             }
             if !observation.appBundleID.isEmpty { turn.lastAppBundleID = observation.appBundleID }
+            let screenUnchanged = before.sameControls(as: observation)
+                || (turn.lastBatchWasSwipe && before.sameScrollContent(as: observation))
             if turn.metrics.actions > performed {
-                noteTapResult(before: before, after: observation, turn: &turn)
-                if before.sameControls(as: observation), turn.lastBatchHadNonKeyMutation {
+                noteActionResult(before: before, after: observation, turn: &turn)
+                if screenUnchanged, turn.lastBatchHadNonKeyMutation {
                     turn.unchangedScreenStreak += 1
                     if config.stuckDetectionThreshold > 0, turn.unchangedScreenStreak >= config.stuckDetectionThreshold {
                         turn.forceScreenshotNextLook = true
-                        turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen; inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
+                        if turn.lastBatchWasSwipe {
+                            turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen (end of scrollable list reached—stop scrolling and proceed with collected info); inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
+                        } else {
+                            turn.pendingRecoveryHint = "last \(turn.unchangedScreenStreak) actions did not change the screen; inspect screenshot for popups, back button, or alternate entry; use need_help if blocked by Face ID/CAPTCHA"
+                        }
                     }
-                } else if !before.sameControls(as: observation) {
+                } else if !screenUnchanged {
                     turn.unchangedScreenStreak = 0
+                    turn.deadSwipe = nil
                 }
             } else if !before.sameControls(as: observation) {
                 turn.missedPoint = nil
+                turn.deadSwipe = nil
                 turn.unchangedScreenStreak = 0
             }
+            recordManagedContextTurn(
+                observation: turn.lastBatchRequestObservation ?? before,
+                historyStart: historyStart,
+                turn: turn
+            )
             lookedAt = clock.now()
         }
     }
@@ -758,11 +796,15 @@ public actor AgentLoop {
             instruction: requestInstruction,
             forceScreenshot: turn.forceScreenshotNextLook
         )
+        turn.lastBatchRequestObservation = sendObservation
+        turn.lastBatchDeliveredMessage = deliveredPending.joined(separator: "\n")
         let omittedScreenshot = sendObservation.jpeg == nil && observation.jpeg != nil
         turn.forceScreenshotNextLook = false
         let recoveryHint = turn.pendingRecoveryHint
         turn.pendingRecoveryHint = ""
         let includeScriptGuide = assignment.scriptGuideLoaded || Self.explicitlyRequestsScripting(requestInstruction)
+        let managedTurns = config.contextTokenBudget > 0 ? assignment.contextManager.turns : []
+        let compactedContext = config.contextTokenBudget > 0 ? assignment.contextManager.compactedSummary : ""
         let request = ModelRequest(
             instruction: requestInstruction,
             observation: sendObservation,
@@ -776,7 +818,9 @@ public actor AgentLoop {
             activePlan: assignment.activePlan,
             scratchpad: assignment.scratchpad,
             recoveryHint: recoveryHint,
-            includeScriptGuide: includeScriptGuide
+            includeScriptGuide: includeScriptGuide,
+            conversationTurns: managedTurns,
+            compactedContextSummary: compactedContext
         )
         turn.metrics.modelCalls += 1
         if early { turn.metrics.earlyModelCalls += 1 }
@@ -861,6 +905,7 @@ public actor AgentLoop {
                         return touchedPhone ? .lookAgain(afterTouching: true) : .askAgain
                     }
                 }
+                turn.lastBatchEmittedActions.append(action)
 
                 switch action {
                 case .done(let summary):
@@ -1166,13 +1211,29 @@ public actor AgentLoop {
                                 turn.forceScreenshotNextLook = true
                                 return .lookAgain(afterTouching: touchedPhone)
                             }
-                        } else if case .swipe = action, lastBatchActionWasSwipe {
+                        } else if case .swipe(let dir) = action, lastBatchActionWasSwipe {
+                            if turn.deadSwipe?.direction == dir, turn.deadSwipe?.shouldBlock == true {
+                                return .lookAgain(afterTouching: touchedPhone)
+                            }
                             try await clock.sleep(seconds: 0.18)
                             try Task.checkCancellation()
                             permitted = true
                         }
                     }
                     guard permitted else { return .lookAgain(afterTouching: touchedPhone) }
+                    if case .swipe(let dir) = action,
+                       let dead = turn.deadSwipe, dead.direction == dir, dead.shouldBlock {
+                        record(
+                            CompletedStep(
+                                action: action,
+                                outcome: "blocked: reached end of scrollable content (\(dir.rawValue)); stop scrolling and proceed with collected info"
+                            ),
+                            for: turn.assignmentID
+                        )
+                        turn.forceScreenshotNextLook = true
+                        turn.pendingRecoveryHint = "You already reached the end of this scrollable list in direction \(dir.rawValue). Do NOT swipe \(dir.rawValue) again—summarize the information already seen across earlier turns or proceed to the next step."
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
                     if config.maxActions > 0, turn.metrics.actions >= config.maxActions {
                         throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
                     }
@@ -1298,7 +1359,12 @@ public actor AgentLoop {
                     if isStateChanging { mutatedScreenSinceLook = true }
                     if Self.isNonKeyMutation(action, on: observation) { turn.lastBatchHadNonKeyMutation = true }
                     lastBatchActionWasTap = action.isTap
-                    if case .swipe = action { lastBatchActionWasSwipe = true } else { lastBatchActionWasSwipe = false }
+                    if case .swipe = action {
+                        lastBatchActionWasSwipe = true
+                        turn.lastBatchWasSwipe = true
+                    } else {
+                        lastBatchActionWasSwipe = false
+                    }
                     trust = trustAfter
                     // If a new user message arrived in parallel while this action was running,
                     // pause this batch after the finished action so the very next model call sees it.
@@ -1533,7 +1599,16 @@ public actor AgentLoop {
     /// previous turn completed (`done` or error), preserving full `SessionMemory`.
     private func startFollowUpTurn(_ heard: String, at now: Date) {
         assignmentCount += 1
-        let nextAssignment = Assignment(id: assignmentCount, spoken: heard, isSpoken: true, spokenAt: now)
+        let nextAssignment = Assignment(
+            id: assignmentCount,
+            spoken: heard,
+            isSpoken: true,
+            spokenAt: now,
+            contextManager: ActionContextManager(
+                tokenBudget: config.contextTokenBudget,
+                maxVisualFrames: config.visualWindowFrames
+            )
+        )
         assignment = nextAssignment
         turnCount += 1
         activeTurn = (turnCount, nextAssignment.id)
@@ -1918,12 +1993,32 @@ public actor AgentLoop {
         return nil
     }
 
-    private func noteTapResult(before: Observation, after: Observation, turn: inout Turn) {
+    private func noteActionResult(before: Observation, after: Observation, turn: inout Turn) {
         let previousPoint = turn.missedPoint
         turn.missedPoint = nil
         guard assignment?.id == turn.assignmentID, let step = assignment?.history.last,
-              (step.action.isTap || { if case .tapText = step.action { return true }; return false }()),
               step.outcome == "ok", let index = assignment?.history.indices.last else { return }
+
+        if case .swipe(let direction) = step.action {
+            if before.sameScrollContent(as: after) {
+                let count = (turn.deadSwipe?.direction == direction) ? (turn.deadSwipe!.unchangedCount + 1) : 1
+                turn.deadSwipe = DeadSwipe(direction: direction, unchangedCount: count)
+                if count >= 2 {
+                    assignment?.history[index].outcome = "reached end of scrollable content (screen unchanged after repeated swipe \(direction.rawValue)); do NOT swipe \(direction.rawValue) again"
+                } else {
+                    assignment?.history[index].outcome = "swipe sent, screen content unchanged (possible end of list)"
+                }
+            } else {
+                turn.deadSwipe = nil
+                if direction == .up, after.hasBottomScrollIndicator {
+                    assignment?.history[index].outcome = "ok (bottom of list indicator visible on screen)"
+                }
+            }
+            return
+        }
+
+        turn.deadSwipe = nil
+        guard step.action.isTap || { if case .tapText = step.action { return true }; return false }() else { return }
         if let target = before.target(of: step.action), target.editorKind != nil {
             let opened = after.openedEditor(since: before)
             if !opened, before.appBundleID == after.appBundleID {
@@ -1939,6 +2034,25 @@ public actor AgentLoop {
                 turn.missedPoint = MissedPoint(x: x, y: y, previous: previousPoint)
             }
         }
+    }
+
+    private func recordManagedContextTurn(
+        observation: Observation,
+        historyStart: Int,
+        turn: Turn
+    ) {
+        guard config.contextTokenBudget > 0,
+              assignment?.id == turn.assignmentID,
+              !turn.lastBatchEmittedActions.isEmpty else { return }
+        let totalHistory = assignment?.history.count ?? 0
+        let safeStart = min(max(0, historyStart), totalHistory)
+        let outcomes = assignment.map { Array($0.history[safeStart...]) } ?? []
+        assignment?.contextManager.recordTurn(
+            observation: observation,
+            assistantActions: turn.lastBatchEmittedActions,
+            outcomes: outcomes,
+            userMessage: turn.lastBatchDeliveredMessage
+        )
     }
 
     /// Adds a step to the history of the assignment a turn belongs to. A turn that outlived its
@@ -2046,6 +2160,8 @@ private struct Assignment {
     var pendingUserMessages: [String] = []
     /// Whether the on-demand Mini-DSL scripting & skill guide has been loaded for this assignment.
     var scriptGuideLoaded = false
+    /// Managed three-tier multi-turn context for the underlying action model across this task.
+    var contextManager = ActionContextManager()
     /// When the last turn ended; nil while one is running.
     var endedAt: Date?
 
@@ -2091,6 +2207,7 @@ private struct Turn: Sendable {
     var firstPerformedAt: Date?
     var unconfirmedEditor: ScreenElement?
     var missedPoint: MissedPoint?
+    var deadSwipe: DeadSwipe?
     /// The text of the turn's latest `say`.
     var answer: String?
     /// Whether the model has declared the instruction complete.
@@ -2101,6 +2218,14 @@ private struct Turn: Sendable {
     var unchangedScreenStreak = 0
     /// Whether the current batch performed at least one non-key mutating phone action.
     var lastBatchHadNonKeyMutation = false
+    /// Whether the current batch executed a `swipe` action.
+    var lastBatchWasSwipe = false
+    /// Actions emitted by the model during the latest batch (recorded into `ActionContextManager`).
+    var lastBatchEmittedActions: [Action] = []
+    /// Any mid-task user message delivered on the latest batch.
+    var lastBatchDeliveredMessage = ""
+    /// Observation (respecting `visionPolicy`) that the model saw on the latest batch.
+    var lastBatchRequestObservation: Observation?
     /// One-shot hint passed in `ModelRequest.recoveryHint` when stuck or verification failed.
     var pendingRecoveryHint = ""
     /// Most recent Mini-DSL script that completed cleanly in this turn (for skill saving).

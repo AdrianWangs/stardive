@@ -299,7 +299,7 @@ final class FakeRunnerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(seen.capturedAt, sentAfter)
         XCTAssertEqual(runner.calls.sorted { $0.method < $1.method }, [
             .init("page_source", ["visible_only": true]),
-            .init("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.38]),
+            .init("screenshot", ["format": "jpeg", "scale": 1, "quality": 0.45]),
         ])
     }
 

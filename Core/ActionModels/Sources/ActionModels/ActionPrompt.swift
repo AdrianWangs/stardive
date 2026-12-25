@@ -38,6 +38,7 @@ public enum ActionPrompt {
         open "<app name>"       open an app directly
         open_url "<url>"        open a URL or app deep link directly (e.g. https://, weixin://)
         wait <seconds>
+        note "<fact>"           save key findings (items, prices, dates) across screens into Scratchpad notes
         need_help "<reason>"    pause ONLY for Face ID, CAPTCHA, SMS code, or login you cannot pass
         confirm "<what>"        announce an irreversible final action before it
         say "<text>"            a short answer for the user
@@ -49,6 +50,11 @@ public enum ActionPrompt {
         tap a search field -> clear_text -> type "<text>" -> enter, or tap multiple visible options/toggles/keys). \
         Stop whenever the next step depends on a new screen you have not seen yet—you will immediately be shown \
         the new screen. Do NOT guess multi-page chains blindly.
+        - Multi-turn context: Earlier turns in this conversation show screens you already saw and actions you took \
+        (with recent screenshots kept for direct visual comparison). When browsing or summarizing a list across \
+        screens (orders, bills, chats), record key findings with note "<fact>" as you go, and STOP scrolling \
+        immediately once consecutive screenshots/elements show no new content, a bottom indicator (e.g. 没有更多/到底了), \
+        or items outside the requested time range—then move on to summarizing or the next app.
         - Prefer tap <n> on the most specific control visible now, matching its label, position and icon. \
         For a new post choose "Compose post" over a generic "add"; opening a draft is not permission to press Post. \
         Use tap_xy only when a screenshot is attached and no listed element fits (copy y from the same row and x \
@@ -93,6 +99,174 @@ public enum ActionPrompt {
             """
         }
         return prompt
+    }
+
+    /// One message in the multi-turn conversation sent to an `ActionModel`.
+    public struct PromptMessage: Sendable, Equatable {
+        public enum Role: String, Sendable, Equatable {
+            case user
+            case assistant
+        }
+
+        public var role: Role
+        public var text: String
+        public var jpeg: Data?
+
+        public init(role: Role, text: String, jpeg: Data? = nil) {
+            self.role = role
+            self.text = text
+            self.jpeg = jpeg
+        }
+    }
+
+    /// Renders `request` into a multi-turn conversation suitable for both Chat Completions and
+    /// OpenAI Responses APIs. When `request.conversationTurns` is empty, returns a single user
+    /// message identical to `userText(for:coordinates:)`. When non-empty, preserves a cache-friendly
+    /// alternating `user` / `assistant` trajectory with Warm text digests for older screens and
+    /// Hot JPEG screenshots for recent frames.
+    public static func messages(
+        for request: ModelRequest,
+        coordinates: ModelCoordinates = .points,
+        sendsScreenshot: Bool = true
+    ) -> [PromptMessage] {
+        guard !request.conversationTurns.isEmpty else {
+            return [
+                PromptMessage(
+                    role: .user,
+                    text: userText(for: request, coordinates: coordinates),
+                    jpeg: sendsScreenshot ? request.observation.jpeg : nil
+                ),
+            ]
+        }
+
+        var result: [PromptMessage] = []
+        result.reserveCapacity(request.conversationTurns.count * 2 + 1)
+
+        // Build static task header placed once at Turn 1 to maximize cloud prompt prefix caching.
+        var header = ""
+        let profile = request.userContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !profile.isEmpty {
+            header += "User profile & preferences:\n\(profile)\n"
+        }
+        let memoryEntries = request.sessionMemory.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !memoryEntries.isEmpty {
+            header += "Session memory:\n"
+            for entry in memoryEntries {
+                header += "\(entry)\n"
+            }
+        }
+        header += request.sentenceUnfinished
+            ? "Instruction (unfinished, the user is still speaking): \(request.instruction)\n"
+            : "Instruction: \(request.instruction)\n"
+        let compacted = request.compactedContextSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !compacted.isEmpty {
+            header += "Earlier compacted task context:\n\(compacted)\n"
+        } else {
+            let compressedSummary = request.compressedHistorySummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !compressedSummary.isEmpty {
+                header += "Earlier in this task (auto-compressed): \(compressedSummary)\n"
+            }
+        }
+
+        for (offset, turn) in request.conversationTurns.enumerated() {
+            var userBody = ""
+            if offset == 0 {
+                userBody += header
+            } else {
+                let prev = request.conversationTurns[offset - 1]
+                userBody += formatStepOutcomes(
+                    prev.outcomes,
+                    coordinates: coordinates,
+                    width: prev.screenWidth,
+                    height: prev.screenHeight
+                )
+            }
+            let steering = turn.userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !steering.isEmpty {
+                userBody += "New user message while working: \(steering)\n"
+            }
+            userBody += "[Turn \(turn.turnIndex)] Screen"
+            if !turn.appBundleID.isEmpty {
+                userBody += " (app \(turn.appBundleID))"
+            }
+            let summary = turn.screenSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty {
+                userBody += "\nVisible content: \(summary)"
+            }
+            result.append(PromptMessage(
+                role: .user,
+                text: userBody,
+                jpeg: sendsScreenshot ? turn.jpeg : nil
+            ))
+
+            let actionsToFormat = turn.assistantActions.isEmpty
+                ? turn.outcomes.map(\.action)
+                : turn.assistantActions
+            let assistantLines = actionsToFormat.map { action in
+                let converted = coordinates.fromScreen(action, width: turn.screenWidth, height: turn.screenHeight)
+                return ActionLine.format(converted)
+            }
+            let assistantText = assistantLines.isEmpty ? "wait 1" : assistantLines.joined(separator: "\n")
+            result.append(PromptMessage(role: .assistant, text: assistantText, jpeg: nil))
+        }
+
+        // Final user turn: execution result of the latest prior turn + live plan/notes + full current screen.
+        var currentBody = ""
+        if let lastTurn = request.conversationTurns.last {
+            currentBody += formatStepOutcomes(
+                lastTurn.outcomes,
+                coordinates: coordinates,
+                width: lastTurn.screenWidth,
+                height: lastTurn.screenHeight
+            )
+        }
+        let activePlan = request.activePlan.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activePlan.isEmpty {
+            currentBody += "Current plan: \(activePlan)\n"
+        }
+        let notes = request.scratchpad
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !notes.isEmpty {
+            currentBody += "Scratchpad notes:\n"
+            for item in notes {
+                currentBody += "- \(item)\n"
+            }
+        }
+        let pendingMessages = request.pendingUserMessages.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !pendingMessages.isEmpty {
+            currentBody += "New user message(s) while working:\n"
+            for message in pendingMessages {
+                currentBody += "- \(message)\n"
+            }
+        }
+        let recoveryHint = request.recoveryHint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !recoveryHint.isEmpty {
+            currentBody += "Notice: \(recoveryHint)\n"
+        }
+        currentBody += formatScreenSection(for: request, coordinates: coordinates)
+        result.append(PromptMessage(
+            role: .user,
+            text: currentBody,
+            jpeg: sendsScreenshot ? request.observation.jpeg : nil
+        ))
+        return result
+    }
+
+    private static func formatStepOutcomes(
+        _ steps: [CompletedStep],
+        coordinates: ModelCoordinates,
+        width: Double,
+        height: Double
+    ) -> String {
+        guard !steps.isEmpty else { return "" }
+        var text = "Result of previous step:\n"
+        for step in steps {
+            let action = coordinates.fromScreen(step.action, width: width, height: height)
+            let target = step.target.isEmpty ? "" : " (\(step.target))"
+            text += "\(ActionLine.format(action))\(target) -> \(step.outcome)\n"
+        }
+        return text
     }
 
     /// The text of the user message: optional session memory (earlier turns or compressed
@@ -157,6 +331,13 @@ public enum ActionPrompt {
         if !recoveryHint.isEmpty {
             text += "Notice: \(recoveryHint)\n"
         }
+        text += formatScreenSection(for: request, coordinates: coordinates)
+        return text
+    }
+
+    private static func formatScreenSection(for request: ModelRequest, coordinates: ModelCoordinates) -> String {
+        let observation = request.observation
+        var text = ""
         switch coordinates {
         case .points: text += "Screen: \(integer(observation.width))x\(integer(observation.height)) points"
         case .normalized1000: text += "Screen: positions 0-1000 across and down"
@@ -183,8 +364,8 @@ public enum ActionPrompt {
         return text
     }
 
-    /// Trims oversized feed element lists (> 160 items) while preserving all interactive controls
-    /// and original 1-based indices so `tap <n>` always resolves accurately without dropping key page text.
+    /// Trims oversized feed element lists (> 160 items) while preserving all interactive controls,
+    /// bottom-of-list footer indicators (such as "没有更多了" / "到底了"), and original 1-based indices.
     private static let maxRenderedElements = 160
 
     private static let interactiveKinds: Set<String> = [
@@ -192,13 +373,40 @@ public enum ActionPrompt {
         "Switch", "Toggle", "Link", "Tab", "Key", "MenuItem", "Cell",
     ]
 
+    private static let bottomFooterMarkers: [String] = [
+        "没有更多", "已经到底", "到底了", "底线", "已显示全部", "全部加载", "仅展示",
+        "no more", "end of", "all caught up",
+    ]
+
     static func selectElements(from elements: [ScreenElement], limit: Int = maxRenderedElements) -> [ScreenElement] {
         guard elements.count > limit else { return elements }
         var keptIndices = Set<Int>()
-        for (offset, element) in elements.enumerated() where interactiveKinds.contains(element.kind) {
-            keptIndices.insert(offset)
-            if keptIndices.count >= limit { break }
+
+        // 1. Always preserve end-of-list / footer text markers so bottom indicators are never dropped.
+        for (offset, element) in elements.enumerated() where keptIndices.count < limit {
+            let lower = element.label.lowercased()
+            if !lower.isEmpty, bottomFooterMarkers.contains(where: { lower.contains($0) }) {
+                keptIndices.insert(offset)
+            }
         }
+
+        // 2. Preserve interactive controls so tappable actions stay addressable by index.
+        for (offset, element) in elements.enumerated() where interactiveKinds.contains(element.kind) {
+            if keptIndices.count >= limit { break }
+            keptIndices.insert(offset)
+        }
+
+        // 3. Reserve up to 12 tail StaticText slots from the bottom of the screen (dates, totals, footers).
+        var tailReserved = 0
+        for offset in elements.indices.reversed() where !keptIndices.contains(offset) && tailReserved < 12 {
+            if keptIndices.count >= limit { break }
+            if elements[offset].kind == "StaticText" {
+                keptIndices.insert(offset)
+                tailReserved += 1
+            }
+        }
+
+        // 4. Fill remaining budget from top to bottom.
         if keptIndices.count < limit {
             for offset in elements.indices where !keptIndices.contains(offset) {
                 keptIndices.insert(offset)
