@@ -74,6 +74,10 @@ public enum ActionPrompt {
         - If an opened app shows a blank screen with Elements: none even after waiting once, it is likely protected \
         by Face ID App Lock or login—do NOT repeat wait/open; emit need_help "<concise reason>".
         - Answer questions with say, from what is on screen. When complete, end with done.
+        - Voice-transcript tolerance: Instructions come from speech-to-text and may contain ASR homophones, \
+        typos (e.g. 瑞星->瑞幸, 每团->美团, 笔记本->备忘录), missing punctuation, or spoken self-corrections. \
+        Always infer the user's real intent using context, User profile, Session memory, and the actual app, \
+        contact, or item names visible on screen—never get stuck on literal transcription slips.
         - Apply User profile & preferences automatically when present. Use Session memory and Earlier in this task \
         (auto-compressed) for cross-turn continuity. If New user message(s) while working appear, decide whether to \
         continue, adjust, or pivot.

@@ -283,6 +283,7 @@ final class ActionPromptTests: XCTestCase {
         let base = ActionPrompt.system()
         XCTAssertTrue(base.contains("note \"<fact>\""))
         XCTAssertTrue(base.contains("STOP scrolling"))
+        XCTAssertTrue(base.contains("Voice-transcript tolerance"))
 
         var dense: [ScreenElement] = []
         for i in 1...199 {
