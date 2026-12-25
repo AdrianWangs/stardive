@@ -151,4 +151,34 @@ final class ActionContextManagerTests: XCTestCase {
         XCTAssertTrue(finalReq.conversationTurns[3].outcomes.last?.outcome.contains("blocked: reached end of scrollable content") == true)
         XCTAssertEqual(h.statusLines.suffix(2), ["done Done|最近一个月你最常喝瑞幸生椰拿铁和霸王茶姬", "listening Listening"])
     }
+
+    func testFusedTapsAndTypeSubmitAreAllRecordedInAssistantTurnHistory() async {
+        let searchScreen = Observation(
+            jpeg: Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]),
+            width: 402,
+            height: 874,
+            elements: [
+                ScreenElement(index: 1, kind: "Key", label: "1", x: 10, y: 600, width: 60, height: 48),
+                ScreenElement(index: 2, kind: "Key", label: "2", x: 80, y: 600, width: 60, height: 48),
+            ],
+            appBundleID: "com.apple.calculator",
+            keyboardVisible: true
+        )
+        let h = Harness(screen: searchScreen) {
+            $0.contextTokenBudget = 272_000
+            $0.visualWindowFrames = 3
+        }
+        h.model.reply(.tap(element: 1), .tap(element: 2))
+        h.model.reply(.type(text: "瑞幸"), .enter)
+        h.model.reply(.done(summary: "完成"))
+
+        await h.say("测试合并动作历史")
+        await h.backToListening()
+
+        let requests = h.model.requests.values
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests[2].conversationTurns.count, 2)
+        XCTAssertEqual(requests[2].conversationTurns[0].assistantActions, [.tap(element: 1), .tap(element: 2)])
+        XCTAssertEqual(requests[2].conversationTurns[1].assistantActions, [.type(text: "瑞幸"), .enter])
+    }
 }

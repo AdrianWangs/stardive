@@ -123,29 +123,12 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("执行中说话", selection: $session.speechDuringTaskMode) {
-                        ForEach(SessionController.SpeechDuringTaskMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                    Picker("屏幕感知模式", selection: $session.visionPolicy) {
+                        Text("始终发送截图（推荐 · 高准确率）").tag(VisionPolicy.always)
+                        Text("智能按需看图").tag(VisionPolicy.onDemand)
+                        Text("纯控件树（极速省流）").tag(VisionPolicy.textOnly)
                     }
-                    .accessibilityIdentifier("speech-during-task-mode")
-
-                    Toggle(isOn: $session.earlyStartWhileSpeaking) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("说话中途提前启动")
-                            Text("说到一半先打开目标 App 并准备下一步")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("early-start-while-speaking")
-
-                    Picker("单次步骤上限", selection: $session.stepLimit) {
-                        ForEach(SessionController.StepLimitOption.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .accessibilityIdentifier("step-limit")
+                    .accessibilityIdentifier("vision-policy")
 
                     Picker("上下文窗口上限", selection: $session.contextWindowOption) {
                         ForEach(SessionController.ContextWindowOption.allCases) { option in
@@ -154,43 +137,68 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("context-window-option")
 
-                    Picker("视觉上下文滑窗", selection: $session.visualWindowFrames) {
-                        ForEach(SessionController.VisualWindowFramesOption.allCases) { option in
+                    if session.visionPolicy != .textOnly {
+                        Picker("视觉上下文滑窗", selection: $session.visualWindowFrames) {
+                            ForEach(SessionController.VisualWindowFramesOption.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .accessibilityIdentifier("visual-window-frames")
+                    }
+
+                    Picker("单次步骤上限", selection: $session.stepLimit) {
+                        ForEach(SessionController.StepLimitOption.allCases) { option in
                             Text(option.title).tag(option)
                         }
                     }
-                    .accessibilityIdentifier("visual-window-frames")
+                    .accessibilityIdentifier("step-limit")
+                } header: {
+                    Text("上下文与屏幕感知")
+                } footer: {
+                    Text(visionPolicyFooter)
+                }
 
-                    Picker("屏幕感知模式", selection: $session.visionPolicy) {
-                        Text("始终发送截图（推荐 · 高准确率）").tag(VisionPolicy.always)
-                        Text("智能按需看图").tag(VisionPolicy.onDemand)
-                        Text("纯控件树（极速省流）").tag(VisionPolicy.textOnly)
+                Section {
+                    Picker("执行中说话", selection: $session.speechDuringTaskMode) {
+                        ForEach(SessionController.SpeechDuringTaskMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
-                    .accessibilityIdentifier("vision-policy")
+                    .accessibilityIdentifier("speech-during-task-mode")
 
                     Toggle(isOn: $session.autoMuteWhileActing) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("执行期自动静音")
-                            Text("干活时暂停收音，完成后自动恢复")
+                            Text("手机实际点击/滑动期间暂停收音，防杂音误触；思考与待机期自动恢复")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityIdentifier("auto-mute-while-acting")
 
+                    Toggle(isOn: $session.earlyStartWhileSpeaking) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("说话中途提前启动")
+                            Text("话没说完就先打开目标 App 抢跑，中文整句稳定后再执行动作")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("early-start-while-speaking")
+
                     Toggle(isOn: $session.voiceProcessingEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("硬件降噪与回声消除（实验性）")
-                            Text("默认关闭保稳定；开启后遇路由冲突会自动回退")
+                            Text("默认关闭保稳定；开启后遇音频路由冲突会自动回退")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityIdentifier("voice-processing-enabled")
                 } header: {
-                    Text("交互与流畅度")
+                    Text("语音交互与收音")
                 } footer: {
-                    Text(visionPolicyFooter)
+                    Text(speechInteractionFooter)
                 }
 
                 Section {
@@ -399,15 +407,21 @@ struct SettingsView: View {
 
     private var visionPolicyFooter: String {
         let budgetText = SessionController.ContextWindowOption.formattedTokens(session.effectiveContextTokenBudget)
-        let contextSummary = "多轮上下文已启用（当前上限 \(budgetText)）：最近 \(session.visualWindowFrames.rawValue) 帧保留原图以对比前后画面，更早轮次自动剥图保留页面正文，逼近上限时自动滚动压缩。"
         switch session.visionPolicy {
         case .always:
-            return "\(contextSummary) 始终发送截图：复杂页面与图标按钮准确率最高。"
+            return "多轮上下文上限 \(budgetText)：最近 \(session.visualWindowFrames.rawValue) 帧保留原图以原生对比前后画面，更早轮次自动剥图保留页面正文，逼近上限时自动滚动压缩。"
         case .onDemand:
-            return "\(contextSummary) 智能按需看图：常规页面仅传控件树，遇到浏览器、稀疏界面或卡壳时自动补发截图。"
+            return "多轮上下文上限 \(budgetText)：常规页面仅传控件树，遇到浏览器、稀疏界面或卡壳时自动补发截图（最多保留最近 \(session.visualWindowFrames.rawValue) 帧原图）。"
         case .textOnly:
-            return "\(contextSummary) 纯控件树：本地跳过截图采集，仅在页面无控件时才补图，延迟最低。"
+            return "多轮上下文上限 \(budgetText)：纯控件树模式跳过常规截图采集（故视觉滑窗不生效），每屏可见正文自动记入多轮上下文。"
         }
+    }
+
+    private var speechInteractionFooter: String {
+        if session.autoMuteWhileActing {
+            return "\(session.speechDuringTaskMode.footer)（已开启执行期自动静音：手机点击期间暂不收音，思考与待机期间正常收音。）"
+        }
+        return session.speechDuringTaskMode.footer
     }
 
     private var userContextSubtitle: String {

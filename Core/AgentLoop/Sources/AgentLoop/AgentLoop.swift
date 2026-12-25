@@ -1286,6 +1286,7 @@ public actor AgentLoop {
                             guard case .enter = next else { return false }
                             return RiskGate.risk(of: .enter, in: observation) == nil
                         }) != nil {
+                            turn.lastBatchEmittedActions.append(.enter)
                             preMutationObservation = observation
                             emit(.acting(action, detail: heard(in: turn)))
                             guard try await performTypeAndSubmit(text, decidedFrom: observation, turn: &turn) else {
@@ -1331,6 +1332,7 @@ public actor AgentLoop {
                             return !needsRestOfSentence(tap, on: observation, heard: asked)
                         }) else { break }
                         together.append(next)
+                        turn.lastBatchEmittedActions.append(next)
                         trustAfter = trustAfter.after(next, decidedFrom: observation)
                     }
                     if action.isTap, config.tapFreshness > 0,
